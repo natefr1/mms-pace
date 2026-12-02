@@ -74,6 +74,10 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
+      - name: Use the newest Xcode on this runner
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | grep -v beta | sort -V | tail -1)
+          echo "Using $X"; sudo xcode-select -s "$X"; xcodebuild -version
       - run: npx expo prebuild --platform ios --clean
       - name: Build unsigned IPA (sign it on Windows with Sideloadly)
         run: |
