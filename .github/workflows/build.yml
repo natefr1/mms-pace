@@ -7,7 +7,7 @@ on:
     inputs:
       mac:
         description: Mac runner for the iPhone build (macos-latest is Apple Silicon; macos-15-intel when those queues are full)
-        default: macos-latest
+        default: macos-26-intel
   push:
     tags: ['v*']
 
@@ -67,7 +67,7 @@ jobs:
 
   ios:
     needs: configure
-    runs-on: ${{ inputs.mac || 'macos-latest' }}
+    runs-on: ${{ inputs.mac || 'macos-26-intel' }}
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ needs.configure.outputs.sha }}' }
