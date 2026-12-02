@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../state/auth';
 import { useStore } from '../state/store';
@@ -27,32 +27,35 @@ export default function LoginScreen() {
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: C.bg }}>
-      <View style={[st.wrap, { paddingTop: insets.top + 40, paddingBottom: insets.bottom + 24 }]}>
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[st.wrap, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 32 }]}
+      >
         <Wordmark size={22} />
-        <View style={{ flex: 1, justifyContent: 'center', gap: 14 }}>
+        <View style={{ marginTop: 48, gap: 14 }}>
           <Label icon="account">{mode === 'in' ? 'Welcome back' : 'New driver'}</Label>
           <H a={mode === 'in' ? 'Sign' : 'Join the'} b={mode === 'in' ? 'in' : 'grid'} size={44} />
           <Body dim>{BRAND.tagline} Your account holds your friends, chats and shared leaderboards.</Body>
-          <Segmented value={mode} onChange={setMode} options={[{ v: 'in', label: 'Sign in' }, { v: 'up', label: 'Create account' }]} />
+          <Segmented value={mode} onChange={(m) => { setMode(m); setErr(null); }} options={[{ v: 'in', label: 'Sign in' }, { v: 'up', label: 'Create account' }]} />
           <TextInput value={user} onChangeText={setUser} placeholder="Username" placeholderTextColor={C.text40}
             autoCapitalize="none" autoCorrect={false} selectionColor={C.accent} style={st.input} textContentType="username" />
-          <TextInput value={pass} onChangeText={setPass} placeholder="Password" placeholderTextColor={C.text40}
+          <TextInput value={pass} onChangeText={setPass} placeholder="Password (6+ characters)" placeholderTextColor={C.text40}
             secureTextEntry selectionColor={C.accent} style={st.input} textContentType={mode === 'up' ? 'newPassword' : 'password'}
             onSubmitEditing={go} />
           {err && <Text style={st.err}>{err}</Text>}
-          {busy ? <ActivityIndicator color={C.accent} style={{ marginTop: 8 }} /> :
+          {busy ? <ActivityIndicator color={C.accent} style={{ marginVertical: 14 }} /> :
             <Btn title={mode === 'in' ? 'Sign in' : 'Create account'} icon="arrow-right" onPress={go} />}
+          <Pressable onPress={auth.skip} hitSlop={10} style={{ alignSelf: 'center', marginTop: 18 }}>
+            <Text style={st.skip}>USE OFFLINE FOR NOW</Text>
+          </Pressable>
         </View>
-        <Pressable onPress={auth.skip} hitSlop={10} style={{ alignSelf: 'center' }}>
-          <Text style={st.skip}>USE OFFLINE FOR NOW</Text>
-        </Pressable>
-      </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 const st = StyleSheet.create({
-  wrap: { flex: 1, paddingHorizontal: 20 },
+  wrap: { flexGrow: 1, paddingHorizontal: 20 },
   input: {
     backgroundColor: C.surface, borderRadius: R.md, borderWidth: 1, borderColor: C.borderHi, color: C.text,
     fontFamily: F.bodyMed, fontSize: 16, paddingHorizontal: 14, paddingVertical: 14,
