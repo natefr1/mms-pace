@@ -4,6 +4,10 @@ name: build
 
 on:
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Mac runner for the iPhone build (macos-latest is Apple Silicon; macos-15-intel when those queues are full)
+        default: macos-latest
   push:
     tags: ['v*']
 
@@ -63,7 +67,7 @@ jobs:
 
   ios:
     needs: configure
-    runs-on: macos-latest
+    runs-on: ${{ inputs.mac || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ needs.configure.outputs.sha }}' }
