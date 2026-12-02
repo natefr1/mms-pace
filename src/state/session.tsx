@@ -12,7 +12,7 @@ import { Sample, Splits, buildSplits, compareTurns, liveDelta } from '../lib/tim
 import { fmtDur, speakDist } from '../lib/format';
 import { LngLat, cumulative, dist, project, projectIndexed, segmentIndex, sliceAlong } from '../lib/geo';
 import { hazardsAlong } from '../lib/overpass';
-import { Corner, CornerStats, Hazard, Note, buildNotes, cornerText, detectCorners, stats } from '../lib/paceNotes';
+import { Corner, CornerStats, Hazard, Note, buildNotes, cornerText, detectCorners, setSensitivity, stats } from '../lib/paceNotes';
 import { RoadGraph } from '../lib/roam';
 import { Maneuver, fastestRoute, trafficEta } from '../lib/routing';
 import { fmtLap } from '../lib/format';
@@ -123,6 +123,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const store = useStore();
   const S = useRef(store.settings);
   S.current = store.settings;
+  setSensitivity(store.settings.sensitivity ?? 'normal');
   const ST = useRef(store);
   ST.current = store;
   const auth = useAuth();

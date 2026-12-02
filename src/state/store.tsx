@@ -16,6 +16,7 @@ export type Settings = {
   coDriver: boolean; // on-screen + haptics, no audio
   hazards: boolean;
   minSev: number; // call corners up to this severity (6 = everything)
+  sensitivity: 'low' | 'normal' | 'high'; // how gentle a bend still gets called
   avoidHighways: boolean;
   routingServer: string;
   spiritedMult: number; // mpg multiplier when driving hard
@@ -136,6 +137,7 @@ export const DEFAULT_SETTINGS: Settings = {
   coDriver: false,
   hazards: true,
   minSev: 6,
+  sensitivity: 'normal',
   avoidHighways: false,
   routingServer: DEFAULT_VALHALLA,
   spiritedMult: 0.75,

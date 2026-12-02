@@ -64,6 +64,12 @@ export default function SettingsScreen() {
 
       <Card style={{ marginTop: 10, gap: 14 }}>
         <Stepper label="Timing till callout" value={s.leadSec} unit="SEC" min={3} max={12} onChange={(v) => setSetting('leadSec', v)} />
+        <View style={{ gap: 6 }}>
+          <Text style={lbl}>CORNER SENSITIVITY</Text>
+          <Segmented value={s.sensitivity ?? 'normal'} onChange={(v) => setSetting('sensitivity', v as any)}
+            options={[{ v: 'low', label: 'Low' }, { v: 'normal', label: 'Normal' }, { v: 'high', label: 'High' }]} />
+          <Body dim style={{ fontSize: 12 }}>Higher calls gentler bends. Applies to the next route you plan.</Body>
+        </View>
         <Stepper label="Call corners up to" value={s.minSev} unit={s.minSev === 6 ? 'ALL' : ''} min={3} max={6} onChange={(v) => setSetting('minSev', v)} />
         <Toggle label="Voice pace notes" k="voice" />
         <Toggle label="Call hazards (bumps, cameras, surface)" k="hazards" />

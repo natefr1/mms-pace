@@ -31,8 +31,19 @@ export type Note = {
 
 const STEP = 5; // resample spacing (m)
 const W = 3; // half-window in samples for curvature (±15 m)
-const K_ENTER = 1 / 300; // curvature that counts as "in a corner"
-const MIN_ANGLE = 16; // ignore wiggles below this total angle
+export type Sensitivity = 'low' | 'normal' | 'high';
+// curvature that counts as "in a corner" + smallest total turn worth calling
+const SENS: Record<Sensitivity, { k: number; angle: number }> = {
+  low: { k: 1 / 300, angle: 16 }, // only real corners
+  normal: { k: 1 / 450, angle: 11 }, // + sweeping bends
+  high: { k: 1 / 700, angle: 7 }, // calls nearly every kink
+};
+let K_ENTER = SENS.normal.k;
+let MIN_ANGLE = SENS.normal.angle;
+export function setSensitivity(s: Sensitivity) {
+  K_ENTER = SENS[s].k;
+  MIN_ANGLE = SENS[s].angle;
+}
 const LINK_GAP = 35; // metres between corners to chain with INTO
 
 function severityFromRadius(r: number): number {
@@ -119,7 +130,7 @@ export function detectCorners(line: LngLat[]): { corners: Corner[]; s: number[];
       if (last > first * 1.6) mod = 'TIGHTENS';
       else if (first > last * 1.6) mod = 'OPENS';
     }
-    if (!mod && !hairpin && (len > 140 || absAngle > 120) && sev >= 3) mod = 'LONG';
+    if (!mod && !hairpin && (len > 140 || absAngle > 120) && sev >= 3 && sev <= 5) mod = 'LONG';
 
     corners.push({
       start: s[a], end: s[b], apex: s[apexI],
