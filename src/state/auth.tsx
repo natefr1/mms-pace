@@ -70,6 +70,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const { error } = await supa.auth.signUp({ email: userEmail(u), password: pass, options: { data: { username: u } } });
       if (error) return error.message;
       const { error: e2 } = await supa.auth.signInWithPassword({ email: userEmail(u), password: pass });
+      if (e2?.message.toLowerCase().includes('confirm')) return 'Account made, but the server wants email confirmation. Turn off "Confirm email" in Supabase → Authentication.';
       return e2 ? e2.message : null;
     },
     signOut: async () => { await supa?.auth.signOut(); setSkipped(false); },
