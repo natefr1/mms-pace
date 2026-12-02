@@ -1,28 +1,36 @@
-import { LngLat, cumulative, dist, project, resample } from './geo';
+import { LngLat, cumulative, dist, firstOf, projectIndexed, resample, segmentIndex } from './geo';
 import { Hazard } from './paceNotes';
 
-// Free public OSM query servers (fair use). Tried in order.
+// Free public OSM query servers. All are asked at once; the first good answer wins.
 const SERVERS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
 ];
 
-export async function overpass<T = any>(query: string): Promise<T> {
-  let lastErr: unknown;
-  for (const url of SERVERS) {
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'data=' + encodeURIComponent(query),
-      });
-      if (!res.ok) throw new Error(`Overpass ${res.status}`);
-      return (await res.json()) as T;
-    } catch (e) {
-      lastErr = e;
-    }
+export async function overpass<T = any>(query: string, timeoutMs = 25000): Promise<T> {
+  const ctrl = SERVERS.map(() => new AbortController());
+  const timer = setTimeout(() => ctrl.forEach((c) => c.abort()), timeoutMs);
+  try {
+    return await firstOf(
+      SERVERS.map(async (url, i) => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'data=' + encodeURIComponent(query),
+          signal: ctrl[i].signal,
+        });
+        if (!res.ok) throw new Error(`Overpass ${res.status}`);
+        const json = (await res.json()) as T;
+        ctrl.forEach((c, j) => j !== i && c.abort()); // cancel the slower ones
+        return json;
+      }),
+    );
+  } catch {
+    throw new Error('Map data servers are busy');
+  } finally {
+    clearTimeout(timer);
   }
-  throw lastErr;
 }
 
 const coordList = (pts: LngLat[]) => pts.map(([x, y]) => `${y.toFixed(6)},${x.toFixed(6)}`).join(',');
@@ -42,6 +50,7 @@ export async function hazardsAlong(line: LngLat[]): Promise<Hazard[]> {
   const cum = cumulative(line);
   const total = cum[cum.length - 1];
   if (total < 50) return [];
+  const idx = segmentIndex(line);
   const { pts } = resample(line, 60);
   const out: Hazard[] = [];
   const CHUNK = 500; // ~30 km per request
@@ -61,11 +70,10 @@ export async function hazardsAlong(line: LngLat[]): Promise<Hazard[]> {
     } catch {
       continue; // hazards are a bonus, never block the drive
     }
-    let hint = 0;
     const ranges: { a: number; b: number; label: string }[] = [];
     for (const el of data.elements ?? []) {
       if (el.type === 'node') {
-        const pr = project([el.lon, el.lat], line, cum, hint, 100000);
+        const pr = projectIndexed([el.lon, el.lat], line, cum, idx);
         if (pr.offset > 25) continue;
         const t = el.tags ?? {};
         const kind = t.highway === 'speed_camera' ? 'CAMERA' : t.railway ? 'RAIL' : 'BUMP';
@@ -77,7 +85,7 @@ export async function hazardsAlong(line: LngLat[]): Promise<Hazard[]> {
       } else if (el.type === 'way' && el.geometry) {
         let a = Infinity, b = -Infinity;
         for (const g of el.geometry) {
-          const pr = project([g.lon, g.lat], line, cum, hint, 100000);
+          const pr = projectIndexed([g.lon, g.lat], line, cum, idx);
           if (pr.offset > 12) continue;
           a = Math.min(a, pr.along);
           b = Math.max(b, pr.along);

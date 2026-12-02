@@ -3,13 +3,14 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as Location from 'expo-location';
 import * as Speech from 'expo-speech';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { prefetchAround } from '../lib/backroads';
 import { loadMemory, remember } from '../lib/memory';
 import { RouteMode, planCruise, planRoute } from '../lib/modes';
 import { pushRun } from '../lib/social';
 import { supa } from '../lib/supa';
 import { Sample, Splits, buildSplits, compareTurns, liveDelta } from '../lib/timing';
 import { fmtDur, speakDist } from '../lib/format';
-import { LngLat, cumulative, dist, project, sliceAlong } from '../lib/geo';
+import { LngLat, cumulative, dist, project, projectIndexed, segmentIndex, sliceAlong } from '../lib/geo';
 import { hazardsAlong } from '../lib/overpass';
 import { Corner, CornerStats, Hazard, Note, buildNotes, cornerText, detectCorners, stats } from '../lib/paceNotes';
 import { RoadGraph } from '../lib/roam';
@@ -87,6 +88,7 @@ type Session = {
   builderSave: (name: string) => Track | null;
   startCruise: (minutes: number, stop: Stop | null) => Promise<void>;
   routeNote: string | null;
+  improving: string | null; // background upgrade (scenic/hills) in progress
   crumbs: () => LngLat[];
 };
 
@@ -148,6 +150,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [builder, setBuilder] = useState<Builder | null>(null);
   const [tripMeters, setTripMeters] = useState(0);
   const [routeNote, setRouteNote] = useState<string | null>(null);
+  const [improving, setImproving] = useState<string | null>(null);
+  const routeToken = useRef(0);
   useEffect(() => { loadMemory(); }, []);
 
   const R = useRef({
@@ -182,6 +186,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     samples: [] as Sample[],
     crumb: [] as LngLat[],
     autoStart: false,
+    prefetchedAt: null as LngLat | null,
   });
 
   const say = useCallback((text: string, kind: 'note' | 'nav', sev?: number | null) => {
@@ -249,12 +254,15 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const from = R.current.lastFix?.at;
     if (!from) { setError('Waiting for GPS…'); return; }
     if (!list.length) return;
-    setBusy(list.length > 1 ? 'ROUTING YOUR STOPS' : 'FINDING FASTEST ROUTE');
+    const token = ++routeToken.current;
+    const mode = modeOverride ?? ST.current.routeMode;
+    const slow = mode === 'scenic' || mode === 'hills';
+    setBusy(list.length > 1 ? 'ROUTING YOUR STOPS' : 'FINDING ROUTE');
     setError(null);
     setArrival(null);
-    try {
-      const r = await planRoute(from, list, modeOverride ?? ST.current.routeMode, S.current);
-      setRouteNote(r.note ?? null);
+    setImproving(null);
+
+    const show = (r: Awaited<ReturnType<typeof planRoute>>) => {
       // label intermediate "arrive" maneuvers with the stop name
       let k = 0;
       for (const m of r.maneuvers) {
@@ -265,8 +273,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           k++;
         }
       }
-      const title = list[list.length - 1].title;
-      const p = makePlan('route', title, r.coords, r.seconds, r.maneuvers, r.roundabouts, r.stopsAt);
+      const p = makePlan('route', list[list.length - 1].title, r.coords, r.seconds, r.maneuvers, r.roundabouts, r.stopsAt);
       R.current.stops = list;
       setStops(list);
       if (R.current.mode !== 'nav') {
@@ -278,10 +285,30 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       commitPlan(p);
       loadHazards(p);
       refreshTraffic(from, list, r.seconds);
-    } catch (e: any) {
-      setError(e?.message ?? 'Routing failed');
-    } finally {
+    };
+
+    try {
+      // scenic / hills: show a backroads route right away, then swap in the better line when it's found
+      const first = await planRoute(from, list, slow ? 'fastest' : mode, slow ? { ...S.current, avoidHighways: true } : S.current);
+      if (token !== routeToken.current) return;
+      setRouteNote(slow ? null : first.note ?? null);
+      show(first);
       setBusy(null);
+      if (slow) {
+        setImproving(mode === 'scenic' ? 'Finding a scenic line…' : 'Looking for hills…');
+        planRoute(from, list, mode, S.current)
+          .then((better) => {
+            if (token !== routeToken.current || R.current.mode === 'nav') return;
+            setRouteNote(better.note ?? null);
+            show(better);
+          })
+          .catch(() => { if (token === routeToken.current) setRouteNote('Backroads route (scenic search timed out).'); })
+          .finally(() => { if (token === routeToken.current) setImproving(null); });
+      }
+    } catch (e: any) {
+      if (token === routeToken.current) setError(e?.message ?? 'Routing failed');
+    } finally {
+      if (token === routeToken.current) setBusy(null);
     }
   }, [commitPlan, loadHazards, makePlan, refreshTraffic]);
 
@@ -367,6 +394,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, [say]);
 
   const stopAll = useCallback(() => {
+    routeToken.current++; // cancel any background route upgrade
+    setImproving(null);
     R.current.mode = 'idle';
     setMode('idle');
     commitPlan(null);
@@ -460,9 +489,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       const cum = cumulative(line);
       const { corners } = detectCorners(line);
       const hazards: Hazard[] = [];
+      const sidx = segmentIndex(line);
       for (const pt of r.graph.points) {
         if (dist(pt.at, f.at) > 1700) continue;
-        const pr = project(pt.at, line, cum, 0, 100000);
+        const pr = projectIndexed(pt.at, line, cum, sidx);
         if (pr.offset < 20 && pr.along > 15)
           hazards.push({
             at: pr.along, kind: pt.kind,
@@ -510,6 +540,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
     r.lastOdo = { at: f.at, t: now };
     remember(f.at, f.speed, f.accuracy);
+    // quietly pre-download backroads around you so Scenic / Cruise / Find a drive answer fast
+    if (f.accuracy < 100 && (!r.prefetchedAt || dist(r.prefetchedAt, f.at) > 12000)) {
+      r.prefetchedAt = f.at;
+      setTimeout(() => prefetchAround(f.at), r.prefetchedAt ? 6000 : 6000);
+    }
     if (r.dayAdd > 50 || r.dayAddS > 30) {
       const add = r.dayAdd, addS = r.dayAddS;
       r.dayAdd = 0; r.dayAddS = 0;
@@ -764,7 +799,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const value: Session = {
     fix, permission, mode, stops, plan, along, upcoming, nextManeuver, eta, busy, error,
-    recording, recPts, timer, arrival, builder, tripMeters, routeNote, startCruise,
+    recording, recPts, timer, arrival, builder, tripMeters, routeNote, improving, startCruise,
     crumbs: () => R.current.crumb.slice(),
     routeTo, routeTrip, addStop, removeStop, previewTrack,
     previewLine: (t, l) => previewLine(t, l),

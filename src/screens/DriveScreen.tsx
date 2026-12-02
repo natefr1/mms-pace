@@ -411,7 +411,9 @@ function PreviewSheet({ onAddStop }: { onAddStop: () => void }) {
   return (
     <View style={st.sheet}>
       <Label icon={p.trackId ? 'timer-outline' : 'map-marker-path'}>
-        {p.trackId ? 'Timed track' : p.kind === 'route' ? (ses.eta?.live ? 'Fastest · live traffic' : 'Fastest route') : 'Saved track'}
+        {p.trackId ? 'Timed track' : p.kind === 'route'
+          ? `${ROUTE_MODES.find((m) => m.k === store.routeMode)?.label ?? 'Fastest'} route${ses.eta?.live ? ' · live traffic' : ''}`
+          : 'Saved track'}
       </Label>
       <H a={p.title} size={26} style={{ marginTop: 2 }} />
       {p.kind === 'route' && !p.trackId && (
@@ -422,13 +424,18 @@ function PreviewSheet({ onAddStop }: { onAddStop: () => void }) {
               <Pressable key={m.k} onPress={() => { store.set('routeMode', m.k); ses.routeTrip(ses.stops, m.k); }}
                 style={[st.mode, on && { backgroundColor: C.accent, borderColor: C.accent }]}>
                 <Icon name={m.icon as any} size={14} color={on ? C.onAccent : C.accent} />
-                <Text style={[st.modeT, on && { color: C.onAccent }]} numberOfLines={1}>{m.label.toUpperCase()}</Text>
+                <Text style={[st.modeT, on && { color: C.onAccent }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{m.label.toUpperCase()}</Text>
               </Pressable>
             );
           })}
         </View>
       )}
-      {ses.routeNote && p.kind === 'route' && <Body dim style={{ fontSize: 12, marginTop: 4 }}>{ses.routeNote}</Body>}
+      {(ses.routeNote || ses.improving) && p.kind === 'route' && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
+          {ses.improving && <ActivityIndicator size="small" color={C.accent} />}
+          <Body dim style={{ fontSize: 12, flex: 1 }}>{ses.improving ?? ses.routeNote}</Body>
+        </View>
+      )}
 
       {p.kind === 'route' && (
         <View style={{ marginTop: 8, gap: 4 }}>
@@ -675,7 +682,7 @@ const st = StyleSheet.create({
   routine: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', backgroundColor: C.accent, borderRadius: R.pill, paddingHorizontal: 12, paddingVertical: 8 },
   routineT: { fontFamily: F.display, fontSize: 14, letterSpacing: 1, color: C.onAccent },
   delta: { fontFamily: F.display, fontSize: 20, paddingHorizontal: 12, paddingVertical: 2, borderRadius: R.sm, overflow: 'hidden' },
-  mode: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, borderWidth: 1, borderColor: C.border, borderRadius: R.sm, paddingVertical: 7 },
+  mode: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, borderWidth: 1, borderColor: C.border, borderRadius: R.sm, paddingVertical: 7, paddingHorizontal: 4, overflow: 'hidden' },
   modeT: { fontFamily: F.displaySemi, fontSize: 11, letterSpacing: 0.8, color: C.text },
   cmpHead: { fontFamily: F.display, fontSize: 16, letterSpacing: 1 },
   cmpRow: { fontFamily: F.bodyMed, fontSize: 13, color: C.text80 },

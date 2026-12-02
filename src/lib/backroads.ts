@@ -3,15 +3,16 @@
 import { LngLat, angleDiff, bearing, dist, resample } from './geo';
 import { drivenFraction } from './memory';
 import { overpass } from './overpass';
+import { File, Paths } from 'expo-file-system';
 
 export type Mood = 'twisty' | 'quick' | 'cruise' | 'long' | 'new';
 
 export const MOODS: { k: Mood; label: string; icon: string; blurb: string; radiusKm: number; classes: string; minKm: number; maxKm: number }[] = [
-  { k: 'twisty', label: 'Twisty', icon: 'snake', blurb: 'Most bends, fewest lights', radiusKm: 35, classes: 'secondary|tertiary|unclassified', minKm: 1.5, maxKm: 40 },
+  { k: 'twisty', label: 'Twisty', icon: 'snake', blurb: 'Most bends, fewest lights', radiusKm: 25, classes: 'secondary|tertiary|unclassified', minKm: 1.5, maxKm: 40 },
   { k: 'quick', label: 'Quick rip', icon: 'lightning-bolt', blurb: 'Close by and bendy', radiusKm: 12, classes: 'secondary|tertiary|unclassified', minKm: 1, maxKm: 6 },
-  { k: 'cruise', label: 'Chill cruise', icon: 'weather-sunset', blurb: 'Flowing, out of town', radiusKm: 40, classes: 'primary|secondary|tertiary|unclassified', minKm: 4, maxKm: 50 },
-  { k: 'long', label: 'Long haul', icon: 'road-variant', blurb: 'Far out, long backroads', radiusKm: 75, classes: 'secondary|tertiary|unclassified', minKm: 8, maxKm: 120 },
-  { k: 'new', label: 'New roads', icon: 'map-marker-question', blurb: "Roads you've never driven", radiusKm: 30, classes: 'secondary|tertiary|unclassified', minKm: 1.5, maxKm: 40 },
+  { k: 'cruise', label: 'Chill cruise', icon: 'weather-sunset', blurb: 'Flowing, out of town', radiusKm: 25, classes: 'primary|secondary|tertiary|unclassified', minKm: 4, maxKm: 50 },
+  { k: 'long', label: 'Long haul', icon: 'road-variant', blurb: 'Far out, long backroads', radiusKm: 40, classes: 'secondary|tertiary|unclassified', minKm: 8, maxKm: 120 },
+  { k: 'new', label: 'New roads', icon: 'map-marker-question', blurb: "Roads you've never driven", radiusKm: 25, classes: 'secondary|tertiary|unclassified', minKm: 1.5, maxKm: 40 },
 ];
 
 export type Backroad = {
@@ -92,30 +93,60 @@ function signalIndex(signals: LngLat[]) {
 }
 
 const cache = new Map<string, Area>();
+const inflight = new Map<string, Promise<Area>>();
+const BUCKETS = [15, 25, 40, 80];
+const DAY = 86400000;
 
+/**
+ * Areas are snapped to a ~11 km grid and a few radius sizes so nearby searches reuse the same
+ * download, and they're kept on disk for a week — repeat searches around home are instant.
+ */
 async function loadArea(at: LngLat, radiusKm: number, classes: string): Promise<Area> {
-  const ck = `${classes}:${radiusKm}:${at[0].toFixed(2)},${at[1].toFixed(2)}`;
+  const r = BUCKETS.find((b) => b >= radiusKm) ?? BUCKETS[BUCKETS.length - 1];
+  const c: LngLat = [Math.round(at[0] * 10) / 10, Math.round(at[1] * 10) / 10];
+  const ck = `${classes}:${r}:${c[0]},${c[1]}`;
   const hit = cache.get(ck);
   if (hit) return hit;
-  const r = radiusKm * 1000, ll = `${at[1]},${at[0]}`;
-  const q = `[out:json][timeout:90];
-    way[highway~"^(${classes})$"][name](around:${r},${ll})->.w;
-    .w out tags geom;
-    node[highway=traffic_signals](around:${r},${ll});
-    out skel;
-    node[place~"^(city|town)$"](around:${r + 15000},${ll});
-    out tags;`;
-  const data: any = await overpass(q);
-  const area: Area = { ways: [], signals: [], towns: [] };
-  for (const el of data.elements ?? []) {
-    if (el.type === 'way' && el.geometry?.length > 2)
-      area.ways.push({ name: el.tags.name, geom: el.geometry.map((g: any) => [g.lon, g.lat] as LngLat) });
-    else if (el.type === 'node' && el.tags?.place)
-      area.towns.push({ at: [el.lon, el.lat], city: el.tags.place === 'city' });
-    else if (el.type === 'node') area.signals.push([el.lon, el.lat]);
-  }
-  cache.set(ck, area);
-  return area;
+  const pending = inflight.get(ck);
+  if (pending) return pending;
+  const job = (async () => {
+    const file = new File(Paths.cache, `area-${ck.replace(/[^a-z0-9.,-]/gi, '_')}.json`);
+    try {
+      if (file.exists && Date.now() - (file.modificationTime ?? 0) < 7 * DAY) {
+        const a = JSON.parse(await file.text()) as Area;
+        cache.set(ck, a);
+        return a;
+      }
+    } catch {}
+    const ll = `${c[1]},${c[0]}`;
+    const q = `[out:json][timeout:60];
+      way[highway~"^(${classes})$"][name](around:${(r + 8) * 1000},${ll})->.w;
+      .w out tags geom qt;
+      node[highway=traffic_signals](around:${(r + 8) * 1000},${ll});
+      out skel qt;
+      node[place~"^(city|town)$"](around:${(r + 20) * 1000},${ll});
+      out tags qt;`;
+    const data: any = await overpass(q, 45000);
+    const area: Area = { ways: [], signals: [], towns: [] };
+    for (const el of data.elements ?? []) {
+      if (el.type === 'way' && el.geometry?.length > 2)
+        area.ways.push({ name: el.tags.name, geom: el.geometry.map((g: any) => [Math.round(g.lon * 1e5) / 1e5, Math.round(g.lat * 1e5) / 1e5] as LngLat) });
+      else if (el.type === 'node' && el.tags?.place)
+        area.towns.push({ at: [el.lon, el.lat], city: el.tags.place === 'city' });
+      else if (el.type === 'node') area.signals.push([el.lon, el.lat]);
+    }
+    cache.set(ck, area);
+    try { if (file.exists) file.delete(); file.create(); await file.write(JSON.stringify(area)); } catch {}
+    return area;
+  })();
+  inflight.set(ck, job);
+  try { return await job; } finally { inflight.delete(ck); }
+}
+
+/** Warm the cache for where you are, so Find a drive / Scenic / Cruise answer instantly later. */
+export function prefetchAround(at: LngLat) {
+  const m = MOODS.find((x) => x.k === 'cruise')!;
+  loadArea(at, 25, m.classes).catch(() => {});
 }
 
 /** 0 = in a city centre, 1 = well away from any town */

@@ -170,3 +170,58 @@ export function sliceAlong(line: LngLat[], cum: number[], from: number, to: numb
 
 export const M_PER_MI = 1609.344;
 export const M_PER_FT = 0.3048;
+
+/**
+ * Spatial index over a polyline's segments so projecting many points onto a long route is
+ * O(points) instead of O(points × route length). Grid cells are ~250 m.
+ */
+export function segmentIndex(line: LngLat[]) {
+  const G = 0.0025;
+  const cells = new Map<string, number[]>();
+  const key = (x: number, y: number) => `${x}:${y}`;
+  for (let i = 0; i < line.length - 1; i++) {
+    const [ax, ay] = line[i], [bx, by] = line[i + 1];
+    const x0 = Math.floor(Math.min(ax, bx) / G), x1 = Math.floor(Math.max(ax, bx) / G);
+    const y0 = Math.floor(Math.min(ay, by) / G), y1 = Math.floor(Math.max(ay, by) / G);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      const k = key(x, y);
+      const arr = cells.get(k);
+      if (arr) arr.push(i); else cells.set(k, [i]);
+    }
+  }
+  return { G, cells, key };
+}
+
+export type SegIndex = ReturnType<typeof segmentIndex>;
+
+/** Project p onto the line using the index; only looks at nearby segments. offset = Infinity if none near. */
+export function projectIndexed(p: LngLat, line: LngLat[], cum: number[], idx: SegIndex): Projection {
+  const gx = Math.floor(p[0] / idx.G), gy = Math.floor(p[1] / idx.G);
+  let best: Projection = { index: 0, along: 0, offset: Infinity, t: 0 };
+  const seen = new Set<number>();
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    const segs = idx.cells.get(idx.key(gx + dx, gy + dy));
+    if (!segs) continue;
+    for (const i of segs) {
+      if (seen.has(i)) continue;
+      seen.add(i);
+      const A = toXY(line[i], p), B = toXY(line[i + 1], p);
+      const vx = B[0] - A[0], vy = B[1] - A[1];
+      const len2 = vx * vx + vy * vy;
+      let t = len2 ? (-A[0] * vx - A[1] * vy) / len2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const off = Math.hypot(A[0] + vx * t, A[1] + vy * t);
+      if (off < best.offset) best = { index: i, t, offset: off, along: cum[i] + (cum[i + 1] - cum[i]) * t };
+    }
+  }
+  return best;
+}
+
+/** First promise to resolve wins; rejects only if all reject. (Promise.any isn't reliable on every RN engine.) */
+export function firstOf<T>(ps: Promise<T>[]): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let left = ps.length;
+    if (!left) reject(new Error('nothing to race'));
+    ps.forEach((p) => p.then(resolve, () => { if (--left === 0) reject(new Error('all failed')); }));
+  });
+}

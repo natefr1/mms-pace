@@ -8,8 +8,8 @@ export type RouteMode = 'fastest' | 'scenic' | 'traffic' | 'hills';
 export const ROUTE_MODES: { k: RouteMode; label: string; icon: string }[] = [
   { k: 'fastest', label: 'Fastest', icon: 'lightning-bolt' },
   { k: 'scenic', label: 'Scenic', icon: 'image-filter-hdr' },
-  { k: 'traffic', label: 'Least traffic', icon: 'car-multiple' },
-  { k: 'hills', label: 'Elevation', icon: 'chart-areaspline' },
+  { k: 'traffic', label: 'Traffic', icon: 'car-multiple' },
+  { k: 'hills', label: 'Hills', icon: 'chart-areaspline' },
 ];
 
 export type Planned = RouteResult & { note?: string; via?: string; kinds?: ('break' | 'through')[]; points: LngLat[] };
@@ -55,7 +55,7 @@ export async function planRoute(from: LngLat, stops: Stop[], mode: RouteMode, s:
 
   // scenic / hills: find a good road roughly between here and there and route through it
   const mid: LngLat = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
-  const radius = Math.min(35, Math.max(6, dist(from, to) / 2000));
+  const radius = Math.min(15, Math.max(6, dist(from, to) / 2500));
   const candidates = (await findBackroads(from, mode === 'hills' ? 'twisty' : 'cruise', mid, radius).catch(() => []))
     .filter((r) => detourOk(from, to, r, mode === 'hills' ? 1.6 : 1.45))
     .slice(0, mode === 'hills' ? 6 : 3);
@@ -93,18 +93,15 @@ export async function planCruise(from: LngLat, minutes: number, stop: Stop | nul
     }
     const spareKm = ((target - base.seconds) / 3600) * 55; // ~55 km/h on backroads
     const mid: LngLat = [(from[0] + stop.at[0]) / 2, (from[1] + stop.at[1]) / 2];
-    const cands = (await findBackroads(from, 'cruise', mid, Math.min(45, Math.max(8, spareKm / 2))).catch(() => [])).slice(0, 5);
+    const cands = (await findBackroads(from, 'cruise', mid, Math.min(25, Math.max(8, spareKm / 2))).catch(() => [])).slice(0, 5);
     let best: Planned = base;
-    for (const c of cands) {
-      const r = await viaRoad([from, stop.at], c, s).catch(() => null);
-      if (r && Math.abs(r.seconds - target) < Math.abs(best.seconds - target)) best = r;
-      if (best !== base && Math.abs(best.seconds - target) < target * 0.12) break;
-    }
+    const tried = await Promise.all(cands.map((c) => viaRoad([from, stop.at], c, s).catch(() => null)));
+    for (const r of tried) if (r && Math.abs(r.seconds - target) < Math.abs(best.seconds - target)) best = r;
     return { ...best, title: stop.title, note: best.via ? `Cruising via ${best.via} to fill ${minutes} min.` : 'No good detours nearby — straight there.' };
   }
 
   // loop: out along one or two scenic roads and back
-  const reachKm = Math.min(60, Math.max(5, (target / 3600) * 55 / 3));
+  const reachKm = Math.min(25, Math.max(5, (target / 3600) * 55 / 3));
   const cands = (await findBackroads(from, 'cruise', from, reachKm).catch(() => [])).filter((c) => c.fromYouKm < reachKm * 1.2);
   if (!cands.length) throw new Error('No scenic roads found around here for a loop.');
   let best: (Planned & { title: string }) | null = null;
@@ -112,7 +109,8 @@ export async function planCruise(from: LngLat, minutes: number, stop: Stop | nul
   for (const c of cands.slice(0, 4)) tries.push([c]);
   for (let i = 0; i < Math.min(3, cands.length); i++)
     for (let j = i + 1; j < Math.min(4, cands.length); j++) tries.push([cands[i], cands[j]]);
-  for (const combo of tries.slice(0, 7)) {
+  // route every candidate loop at once, keep the one closest to the time you asked for
+  const results = await Promise.all(tries.slice(0, 7).map(async (combo) => {
     const pts: LngLat[] = [from];
     for (const c of combo) {
       const prev = pts[pts.length - 1];
@@ -122,10 +120,10 @@ export async function planCruise(from: LngLat, minutes: number, stop: Stop | nul
     pts.push(from);
     const kinds = pts.map((_, i) => (i === 0 || i === pts.length - 1 ? 'break' : 'through')) as ('break' | 'through')[];
     const r = await fastestRoute(pts, opts(s, true), false, kinds).catch(() => null);
-    if (!r) continue;
-    const cand = { ...r, points: pts, kinds, via: combo.map((c) => c.name).join(' + '), title: `${minutes} min cruise` };
-    if (!best || Math.abs(cand.seconds - target) < Math.abs(best.seconds - target)) best = cand;
-    if (Math.abs(best.seconds - target) < target * 0.1) break;
+    return r ? { ...r, points: pts, kinds, via: combo.map((c) => c.name).join(' + '), title: `${minutes} min cruise` } : null;
+  }));
+  for (const cand of results) {
+    if (cand && (!best || Math.abs(cand.seconds - target) < Math.abs(best.seconds - target))) best = cand;
   }
   if (!best) throw new Error('Could not build a loop right now.');
   const diff = Math.round((best.seconds - target) / 60);
