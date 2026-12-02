@@ -18,6 +18,13 @@ Rods-style UI in the Matthan Motorsport Supply palette. Free stack: no paid APIs
 - Map colors: `src/ui/mapStyle.ts`
 - App name / bundle id: `app.json`
 
+## Online setup (one time, all free)
+**Over-the-air updates:** expo.dev account → Access token → repo secret `EXPO_TOKEN`. The next `build` links the project automatically; after you install that build, every push to `main` updates the app on open.
+
+**Crew leaderboards:** supabase.com → new project → SQL Editor → paste `supabase/schema.sql` → Run. Then Project Settings → API: put the URL in repo secret `SUPABASE_URL` and the anon key in `SUPABASE_ANON_KEY`. Both phones: Setup → driver name + the same crew code.
+
+**Live traffic (optional):** free key at developer.tomtom.com → paste in Setup → Live traffic key.
+
 ## Run it on your phone while developing (Windows)
 MapLibre is native, so **Expo Go won't work**. You need a dev build.
 1. Install Node 22 and Android Studio (gives you the Android SDK). On the phone, turn on USB debugging.

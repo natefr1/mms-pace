@@ -10,11 +10,45 @@ on:
 permissions:
   contents: write
 
+env:
+  # baked into the app so your friend doesn't have to type anything
+  EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+  EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+
 jobs:
+  # If EXPO_TOKEN is set and updates aren't configured yet, link the Expo project first
+  # so this build can receive over-the-air updates.
+  configure:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.out.outputs.sha }}
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        if: env.EXPO_TOKEN != ''
+        with: { node-version: 22, cache: npm }
+      - name: Link over-the-air updates (one time)
+        if: env.EXPO_TOKEN != ''
+        run: |
+          if grep -q '"projectId"' app.json; then echo "already linked"; exit 0; fi
+          npm ci
+          npx eas-cli@latest init --non-interactive --force
+          npx eas-cli@latest update:configure --platform all --non-interactive
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A app.json eas.json
+          git commit -m "Link over-the-air updates" && git push || true
+      - id: out
+        run: echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+
   android:
+    needs: configure
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { ref: '${{ needs.configure.outputs.sha }}' }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - uses: actions/setup-java@v4
@@ -28,9 +62,11 @@ jobs:
         with: { name: android, path: mms-pace.apk }
 
   ios:
+    needs: configure
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with: { ref: '${{ needs.configure.outputs.sha }}' }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci

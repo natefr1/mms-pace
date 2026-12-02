@@ -1,5 +1,5 @@
 import { M_PER_FT, M_PER_MI } from './geo';
-import { DriveStyle, GarageCar, Settings, Track } from '../state/store';
+import type { DriveStyle, GarageCar, Settings, Track } from '../state/store';
 
 export const fmtDist = (m: number, imperial: boolean) => {
   if (imperial) {
@@ -74,3 +74,17 @@ export function parseGPX(xml: string): [number, number][] {
   }
   return out;
 }
+
+/** current pace in metres per minute */
+export const fmtPace = (ms: number) => Math.max(0, Math.round(ms * 60));
+
+/** wall-clock arrival time, e.g. 4:52 PM */
+export const fmtClock = (secondsFromNow: number) =>
+  new Date(Date.now() + secondsFromNow * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+/** stopwatch m:ss.t */
+export const fmtLap = (s: number) => {
+  const m = Math.floor(s / 60);
+  const sec = s - m * 60;
+  return `${m}:${sec < 10 ? '0' : ''}${sec.toFixed(1)}`;
+};

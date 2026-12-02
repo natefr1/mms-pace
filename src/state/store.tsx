@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CarModel } from '../data/cars';
+import { LngLat } from '../lib/geo';
 import { NoteMode } from '../lib/paceNotes';
 import { DEFAULT_VALHALLA } from '../lib/routing';
 
@@ -17,11 +18,29 @@ export type Settings = {
   routingServer: string;
   spiritedMult: number; // mpg multiplier when driving hard
   trackMult: number; // mpg multiplier on track
+  driverName: string; // shows on leaderboards
+  crewCode: string; // you + your friend share this to see each other's tracks/runs
+  tomtomKey: string; // optional: live-traffic ETAs (free TomTom key)
+  cloudUrl: string; // optional override of the baked-in Supabase URL
+  cloudKey: string; // optional override of the baked-in Supabase anon key
 };
 
 export type GarageCar = Omit<CarModel, 'id'> & { id: string; nickname: string };
 
 export type TrackPoint = [lng: number, lat: number, tSec: number, speedMs: number];
+
+export type Run = {
+  id: string;
+  trackId: string;
+  driver: string;
+  createdAt: number;
+  seconds: number;
+  meters: number;
+  topSpeed: number; // m/s
+  avgSpeed: number; // m/s
+  car?: string;
+};
+
 export type Track = {
   id: string;
   name: string;
@@ -30,6 +49,30 @@ export type Track = {
   seconds: number;
   topSpeed: number;
   pts: TrackPoint[];
+  drawn?: boolean; // made on the map, not driven
+  owner?: string;
+  shared?: boolean; // pushed to the crew
+};
+
+export type PinKind = 'home' | 'school' | 'work' | 'custom';
+export type Pin = {
+  id: string;
+  kind: PinKind;
+  name: string;
+  icon: string;
+  at: LngLat | null; // null = slot not set yet
+  address?: string;
+};
+
+export type Stop = { title: string; at: LngLat };
+export type TripRecord = {
+  id: string;
+  title: string;
+  stops: Stop[]; // includes destination as last
+  origin: LngLat;
+  at: number;
+  meters: number;
+  seconds: number;
 };
 
 export type DriveStyle = 'cruise' | 'spirited' | 'track';
@@ -41,6 +84,10 @@ type Persisted = {
   fuelFrac: number;
   driveStyle: DriveStyle;
   tracks: Track[];
+  runs: Run[];
+  pins: Pin[];
+  trips: TripRecord[];
+  day: { date: string; meters: number; seconds: number };
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -56,7 +103,20 @@ export const DEFAULT_SETTINGS: Settings = {
   routingServer: DEFAULT_VALHALLA,
   spiritedMult: 0.75,
   trackMult: 0.5,
+  driverName: '',
+  crewCode: '',
+  tomtomKey: '',
+  cloudUrl: '',
+  cloudKey: '',
 };
+
+const DEFAULT_PINS: Pin[] = [
+  { id: 'home', kind: 'home', name: 'Home', icon: 'home', at: null },
+  { id: 'school', kind: 'school', name: 'School', icon: 'school', at: null },
+  { id: 'work', kind: 'work', name: 'Work', icon: 'briefcase', at: null },
+];
+
+export const today = () => new Date().toISOString().slice(0, 10);
 
 const DEFAULTS: Persisted = {
   settings: DEFAULT_SETTINGS,
@@ -65,6 +125,10 @@ const DEFAULTS: Persisted = {
   fuelFrac: 0.75,
   driveStyle: 'spirited',
   tracks: [],
+  runs: [],
+  pins: DEFAULT_PINS,
+  trips: [],
+  day: { date: today(), meters: 0, seconds: 0 },
 };
 
 const KEY = 'mmspace:v1';
@@ -88,7 +152,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       .then((raw) => {
         if (raw) {
           const p = JSON.parse(raw) as Partial<Persisted>;
-          setState({ ...DEFAULTS, ...p, settings: { ...DEFAULT_SETTINGS, ...(p.settings ?? {}) } });
+          const pins = p.pins?.length ? p.pins : DEFAULT_PINS;
+          setState({ ...DEFAULTS, ...p, pins, settings: { ...DEFAULT_SETTINGS, ...(p.settings ?? {}) } });
         }
       })
       .finally(() => setReady(true));

@@ -7,19 +7,20 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import DriveScreen from './src/screens/DriveScreen';
 import GarageScreen from './src/screens/GarageScreen';
+import PinsScreen from './src/screens/PinsScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import TracksScreen from './src/screens/TracksScreen';
-import TripPrepScreen from './src/screens/TripPrepScreen';
 import { SessionProvider, useSession } from './src/state/session';
 import { StoreProvider, useStore } from './src/state/store';
 import { C, F, R } from './src/theme';
+import Glass from './src/ui/Glass';
 import { Icon, IconName } from './src/ui/kit';
 
-type Tab = 'drive' | 'tracks' | 'prep' | 'garage' | 'settings';
+type Tab = 'drive' | 'tracks' | 'pins' | 'garage' | 'settings';
 const TABS: { k: Tab; label: string; icon: IconName }[] = [
   { k: 'drive', label: 'Drive', icon: 'steering' },
-  { k: 'tracks', label: 'Runs', icon: 'map-marker-path' },
-  { k: 'prep', label: 'Prep', icon: 'gas-station' },
+  { k: 'tracks', label: 'Tracks', icon: 'flag-checkered' },
+  { k: 'pins', label: 'Pins', icon: 'map-marker-star' },
   { k: 'garage', label: 'Garage', icon: 'garage' },
   { k: 'settings', label: 'Setup', icon: 'tune-variant' },
 ];
@@ -53,48 +54,43 @@ function Shell() {
   const [tab, setTab] = useState<Tab>('drive');
   const ses = useSession();
   const insets = useSafeAreaInsets();
-  const driving = ses.mode === 'nav' || ses.mode === 'roam' || ses.mode === 'preview';
+  const busyMap = ses.mode !== 'idle' || !!ses.builder || !!ses.arrival || ses.timer?.state === 'done';
   const goDrive = () => setTab('drive');
 
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      {/* the map stays mounted underneath every page */}
       <DriveScreen onOpenTab={(t) => setTab(t as Tab)} />
       {tab !== 'drive' && (
         <View style={StyleSheet.absoluteFill}>
-          {tab === 'tracks' && <TracksScreen goDrive={goDrive} />}
-          {tab === 'prep' && <TripPrepScreen goDrive={goDrive} goGarage={() => setTab('garage')} />}
+          {tab === 'tracks' && <TracksScreen goDrive={goDrive} goSetup={() => setTab('settings')} />}
+          {tab === 'pins' && <PinsScreen goDrive={goDrive} />}
           {tab === 'garage' && <GarageScreen />}
           {tab === 'settings' && <SettingsScreen />}
         </View>
       )}
-      {!(driving && tab === 'drive') && (
-        <View style={[st.navWrap, { bottom: insets.bottom + 14 }]} pointerEvents="box-none">
-          <View style={st.nav}>
+      {!(busyMap && tab === 'drive') && (
+        <View style={[st.navWrap, { bottom: insets.bottom + 12 }]} pointerEvents="box-none">
+          <Glass style={st.nav} tint="rgba(96,70,45,0.35)" interactive>
             {TABS.map((t) => {
               const on = t.k === tab;
               return (
                 <Pressable key={t.k} onPress={() => setTab(t.k)} style={[st.item, on && st.itemOn]}>
-                  <Icon name={t.icon} size={18} color={on ? '#111' : C.text80} />
+                  <Icon name={t.icon} size={19} color={on ? '#111' : C.text} />
                   {on && <Text style={st.itemText}>{t.label.toUpperCase()}</Text>}
                 </Pressable>
               );
             })}
-          </View>
+          </Glass>
         </View>
       )}
     </View>
   );
 }
 
-// floating bronze pill — same shape as the MMS site header nav
 const st = StyleSheet.create({
   navWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
-  nav: {
-    flexDirection: 'row', gap: 4, backgroundColor: C.bronzeGlass, borderRadius: R.pill, padding: 5,
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)',
-  },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 10, borderRadius: R.pill },
-  itemOn: { backgroundColor: '#fff' },
+  nav: { flexDirection: 'row', gap: 4, borderRadius: R.pill, padding: 6, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
+  item: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 15, paddingVertical: 11, borderRadius: R.pill },
+  itemOn: { backgroundColor: 'rgba(255,255,255,0.95)' },
   itemText: { fontFamily: F.display, fontSize: 15, letterSpacing: 1, color: '#111' },
 });

@@ -113,10 +113,10 @@ export function Chip({ icon, text, color = C.accent, active = true, onPress }: {
 }
 
 /** the solid accent callout pill ("MEDIUM LEFT LONG") */
-export function CalloutPill({ text, sev, hazard, size = 26 }: { text: string; sev: number | null; hazard?: boolean; size?: number }) {
+export function CalloutPill({ text, sev, hazard, size = 26, compact }: { text: string; sev: number | null; hazard?: boolean; size?: number; compact?: boolean }) {
   const bg = hazard ? C.hazard : sev == null ? C.accent : severityColor(sev);
   return (
-    <View style={[s.pill, { backgroundColor: bg }]}>
+    <View style={[s.pill, { backgroundColor: bg }, compact && { minWidth: 0, alignSelf: 'stretch', paddingHorizontal: 8, paddingVertical: 10 }]}>
       <Text numberOfLines={2} style={{ fontFamily: F.display, fontSize: size, color: hazard ? '#fff' : C.onAccent, textAlign: 'center', letterSpacing: 0.5 }}>
         {text}
       </Text>
