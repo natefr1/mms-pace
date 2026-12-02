@@ -1,0 +1,28 @@
+# Every push to main ships the new JS/UI to installed apps over the air (no reinstall).
+# Native changes (new packages with native code, app.json changes) still need a new "build".
+name: ota
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['.github/**', '**.md']
+  workflow_dispatch:
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip until OTA is set up
+        id: gate
+        run: |
+          if [ -n "$EXPO_TOKEN" ] && grep -q '"projectId"' app.json; then echo "go=1" >> $GITHUB_OUTPUT; else echo "OTA not set up yet, skipping"; fi
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.go
+        with: { node-version: 22, cache: npm }
+      - if: steps.gate.outputs.go
+        run: npm ci
+      - if: steps.gate.outputs.go
+        run: npx eas-cli@latest update --channel production --auto --non-interactive --platform all

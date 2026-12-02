@@ -1,0 +1,65 @@
+# Builds the installable apps and publishes them as a GitHub Release.
+# Run: Actions tab → "build" → Run workflow. Then open the repo's Releases page on your phone.
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - run: npm ci
+      - run: npx expo prebuild --platform android --clean
+      # Release is signed with the project's stable debug keystore, so new APKs install over old ones.
+      - run: cd android && ./gradlew assembleRelease --no-daemon
+      - run: cp android/app/build/outputs/apk/release/app-release.apk mms-pace.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: mms-pace.apk }
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx expo prebuild --platform ios --clean
+      - name: Build unsigned IPA (sign it on Windows with Sideloadly)
+        run: |
+          WS=$(ls -d ios/*.xcworkspace | head -1)
+          SCHEME=$(basename "$WS" .xcworkspace)
+          xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/*.app Payload/
+          zip -qr mms-pace-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: ios, path: mms-pace-unsigned.ipa }
+
+  release:
+    needs: [android, ios]
+    if: ${{ !cancelled() && (needs.android.result == 'success' || needs.ios.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: MMS Pace build ${{ github.run_number }}
+          body: |
+            **Android:** tap `mms-pace.apk` on your phone and install it.
+            **iPhone:** download `mms-pace-unsigned.ipa` on your PC and install it with Sideloadly (free Apple ID, re-sign every 7 days).
+          files: out/*

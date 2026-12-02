@@ -1,0 +1,31 @@
+# ONE-TIME: links this repo to your free Expo account so code changes reach phones over the air.
+# Needs repo secret EXPO_TOKEN (expo.dev → Account settings → Access tokens).
+name: ota-setup
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Create Expo project + configure updates
+        run: |
+          test -n "$EXPO_TOKEN" || { echo "::error::Add the EXPO_TOKEN repo secret first"; exit 1; }
+          npx eas-cli@latest init --non-interactive --force
+          npx eas-cli@latest update:configure --platform all --non-interactive
+      - name: Commit config back to the repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add app.json eas.json 2>/dev/null || git add app.json
+          git commit -m "Configure over-the-air updates" || echo "nothing to commit"
+          git push
