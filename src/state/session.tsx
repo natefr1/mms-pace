@@ -3,14 +3,20 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as Location from 'expo-location';
 import * as Speech from 'expo-speech';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { cloudFrom, pushRun } from '../lib/cloud';
+import { loadMemory, remember } from '../lib/memory';
+import { RouteMode, planCruise, planRoute } from '../lib/modes';
+import { pushRun } from '../lib/social';
+import { supa } from '../lib/supa';
+import { Sample, Splits, buildSplits, compareTurns, liveDelta } from '../lib/timing';
 import { fmtDur, speakDist } from '../lib/format';
 import { LngLat, cumulative, dist, project, sliceAlong } from '../lib/geo';
 import { hazardsAlong } from '../lib/overpass';
-import { Corner, CornerStats, Hazard, Note, buildNotes, detectCorners, stats } from '../lib/paceNotes';
+import { Corner, CornerStats, Hazard, Note, buildNotes, cornerText, detectCorners, stats } from '../lib/paceNotes';
 import { RoadGraph } from '../lib/roam';
 import { Maneuver, fastestRoute, trafficEta } from '../lib/routing';
+import { fmtLap } from '../lib/format';
 import { severityColor } from '../theme';
+import { useAuth } from './auth';
 import { Run, Stop, Track, TrackPoint, today, uid, useStore } from './store';
 
 export type Mode = 'idle' | 'preview' | 'nav' | 'roam';
@@ -35,8 +41,11 @@ export type Plan = {
 
 export type Fix = { at: LngLat; heading: number | null; speed: number; accuracy: number };
 export type Eta = { seconds: number; delay: number; live: boolean };
-export type Timer = { state: 'armed' | 'running' | 'done' | 'void'; elapsed: number; top: number; result?: Run };
-export type Arrival = { title: string; meters: number; seconds: number; top: number; origin: LngLat; stops: Stop[] };
+export type Timer = { state: 'armed' | 'running' | 'done' | 'void'; elapsed: number; top: number; result?: Run; delta: number | null; lap: number; laps: number[] };
+export type Arrival = {
+  title: string; meters: number; seconds: number; top: number; origin: LngLat; stops: Stop[];
+  vsLast?: { total: number; turns: { text: string; delta: number }[] };
+};
 export type Builder = { pts: LngLat[]; line: LngLat[] | null; meters: number; busy: boolean };
 
 type Session = {
@@ -58,7 +67,7 @@ type Session = {
   builder: Builder | null;
   tripMeters: number;
   routeTo: (d: Stop) => Promise<void>;
-  routeTrip: (stops: Stop[]) => Promise<void>;
+  routeTrip: (stops: Stop[], mode?: RouteMode) => Promise<void>;
   addStop: (s: Stop) => Promise<void>;
   removeStop: (i: number) => Promise<void>;
   previewTrack: (t: Track) => Promise<void>;
@@ -76,6 +85,9 @@ type Session = {
   builderUndo: () => void;
   builderCancel: () => void;
   builderSave: (name: string) => Track | null;
+  startCruise: (minutes: number, stop: Stop | null) => Promise<void>;
+  routeNote: string | null;
+  crumbs: () => LngLat[];
 };
 
 const Ctx = createContext<Session | null>(null);
@@ -111,6 +123,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   S.current = store.settings;
   const ST = useRef(store);
   ST.current = store;
+  const auth = useAuth();
+  useEffect(() => {
+    // your account name is your leaderboard name
+    const u = auth.profile?.username;
+    if (u && store.settings.driverName !== u) store.setSetting('driverName', u);
+  }, [auth.profile?.username]);
 
   const [fix, setFix] = useState<Fix | null>(null);
   const [permission, setPermission] = useState<Session['permission']>('unknown');
@@ -129,6 +147,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [arrival, setArrival] = useState<Arrival | null>(null);
   const [builder, setBuilder] = useState<Builder | null>(null);
   const [tripMeters, setTripMeters] = useState(0);
+  const [routeNote, setRouteNote] = useState<string | null>(null);
+  useEffect(() => { loadMemory(); }, []);
 
   const R = useRef({
     mode: 'idle' as Mode,
@@ -158,7 +178,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     tripMeters: 0,
     tripTop: 0,
     pendingTrack: null as Track | null,
-    timer: null as (Timer & { t0: number; track?: Track; voidCount: number }) | null,
+    timer: null as (Timer & { t0: number; track?: Track; voidCount: number; ref?: Splits; samples: Sample[]; loop: boolean }) | null,
+    samples: [] as Sample[],
+    crumb: [] as LngLat[],
+    autoStart: false,
   });
 
   const say = useCallback((text: string, kind: 'note' | 'nav', sev?: number | null) => {
@@ -222,7 +245,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // ---- routing ---------------------------------------------------------------------
-  const routeTrip = useCallback(async (list: Stop[]) => {
+  const routeTrip = useCallback(async (list: Stop[], modeOverride?: RouteMode) => {
     const from = R.current.lastFix?.at;
     if (!from) { setError('Waiting for GPS…'); return; }
     if (!list.length) return;
@@ -230,9 +253,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setError(null);
     setArrival(null);
     try {
-      const r = await fastestRoute([from, ...list.map((s) => s.at)], {
-        server: S.current.routingServer, imperial: S.current.imperial, avoidHighways: S.current.avoidHighways,
-      });
+      const r = await planRoute(from, list, modeOverride ?? ST.current.routeMode, S.current);
+      setRouteNote(r.note ?? null);
       // label intermediate "arrive" maneuvers with the stop name
       let k = 0;
       for (const m of r.maneuvers) {
@@ -310,6 +332,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     r.tripStart = Date.now();
     r.tripMeters = 0;
     r.tripTop = 0;
+    r.samples = [];
+    r.crumb = [];
     setTripMeters(0);
     setAlong(0);
     setUpcoming([]);
@@ -319,8 +343,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const armTimer = (p: Plan) => {
     const t = p.trackId ? ST.current.tracks.find((x) => x.id === p.trackId) : undefined;
     if (!t) { R.current.timer = null; setTimer(null); return; }
-    R.current.timer = { state: 'armed', elapsed: 0, top: 0, t0: 0, track: t, voidCount: 0 };
-    setTimer({ state: 'armed', elapsed: 0, top: 0 });
+    // chase the best run on this track that has splits (yours or your friend's)
+    const ref = ST.current.runs
+      .filter((r) => r.trackId === t.id && r.splits)
+      .sort((a, b) => a.seconds - b.seconds)[0]?.splits;
+    const line = t.pts;
+    const loop = line.length > 2 && dist([line[0][0], line[0][1]], [line[line.length - 1][0], line[line.length - 1][1]]) < 60;
+    R.current.timer = { state: 'armed', elapsed: 0, top: 0, t0: 0, track: t, voidCount: 0, ref, samples: [], loop, delta: null, lap: 1, laps: [] };
+    setTimer({ state: 'armed', elapsed: 0, top: 0, delta: null, lap: 1, laps: [] });
   };
 
   const start = useCallback(() => {
@@ -380,23 +410,39 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const origin = r.origin ?? r.lastFix?.at ?? [0, 0];
     const stopsNow = r.stops.slice();
     const a: Arrival = { title: r.plan?.title ?? '', meters: r.tripMeters, seconds, top: r.tripTop, origin, stops: stopsNow };
-    if (r.plan?.kind === 'route' && stopsNow.length) {
+    const p = r.plan;
+    let splits: Splits | undefined;
+    if (p && r.samples.length > 5) {
+      const mode = S.current.noteMode;
+      splits = buildSplits(r.samples, p.total, p.corners, (c) => cornerText(c, mode), 3, p.maneuvers.map((m) => ({ text: m.text, at: m.at })));
+    }
+    if (p?.kind === 'route' && stopsNow.length && !r.pendingTrack) {
+      const dest = stopsNow[stopsNow.length - 1].at;
+      // repeat trip? same destination, started close to the same place
+      const prevTrip = ST.current.trips.find((t) => t.splits &&
+        dist(t.stops[t.stops.length - 1].at, dest) < 200 && dist(t.origin, origin) < 600);
+      if (prevTrip?.splits && splits) {
+        a.vsLast = { total: seconds - prevTrip.seconds, turns: compareTurns(splits, prevTrip.splits).slice(0, 4) };
+      }
       ST.current.set('trips', (ts) => [
-        { id: uid(), title: a.title, stops: stopsNow, origin, at: Date.now(), meters: a.meters, seconds },
-        ...ts.filter((t) => t.title !== a.title),
-      ].slice(0, 20));
+        { id: uid(), title: a.title, stops: stopsNow, origin, at: Date.now(), meters: a.meters, seconds, top: r.tripTop, splits, mode: ST.current.routeMode },
+        ...ts,
+      ].slice(0, 200));
+      ST.current.set('life', (l) => ({ ...l, trips: l.trips + 1, longest: Math.max(l.longest, a.meters) }));
     }
     const pending = r.pendingTrack;
     stopAll();
     if (pending) {
       // made it to the start line: load the track itself, ready to send
       R.current.pendingTrack = null;
-      previewTrack(pending);
-      say(`At the start of ${pending.name}. Hit start when ready.`, 'nav');
+      const auto = R.current.autoStart;
+      R.current.autoStart = false;
+      previewTrack(pending).then(() => { if (auto) start(); });
+      say(auto ? `Back at the start of ${pending.name}. Next lap is live.` : `At the start of ${pending.name}. Hit start when ready.`, 'nav');
       return;
     }
     setArrival(a);
-  }, [previewTrack, say, stopAll]);
+  }, [previewTrack, say, stopAll, start]);
 
   // ---- free roam look-ahead -------------------------------------------------------
   const rebuildRoam = useCallback(async (f: Fix) => {
@@ -463,9 +509,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       }
     }
     r.lastOdo = { at: f.at, t: now };
+    remember(f.at, f.speed, f.accuracy);
     if (r.dayAdd > 50 || r.dayAddS > 30) {
       const add = r.dayAdd, addS = r.dayAddS;
       r.dayAdd = 0; r.dayAddS = 0;
+      ST.current.set('life', (l) => ({ ...l, meters: l.meters + add, seconds: l.seconds + addS, top: Math.max(l.top, r.tripTop) }));
       ST.current.set('day', (d) => (d.date === today()
         ? { ...d, meters: d.meters + add, seconds: d.seconds + addS }
         : { date: today(), meters: add, seconds: addS }));
@@ -488,39 +536,81 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     r.hint = pr.index;
     const a = pr.along;
     setAlong(a);
+    if (pr.offset < 50) {
+      const tt = (now - r.tripStart) / 1000;
+      const last = r.samples[r.samples.length - 1];
+      if (!last || a >= last[0]) r.samples.push([a, tt, f.speed]);
+    }
+    const lc = r.crumb[r.crumb.length - 1];
+    if (!lc || dist(lc, f.at) > 15) { r.crumb.push(f.at); if (r.crumb.length > 5000) r.crumb.splice(0, 1000); }
 
-    // timed track run
+    // timed track run (+ laps, live delta vs the best run)
     const tm = r.timer;
     if (tm && tm.state !== 'done' && tm.state !== 'void') {
       if (tm.state === 'armed' && a > 5 && a < 80 && pr.offset < 35) {
         tm.state = 'running';
         tm.t0 = now - (a / Math.max(f.speed, 1)) * 1000; // back-date to the line
-        say('Go', 'nav');
+        tm.samples = [];
+        say(tm.lap > 1 ? `Lap ${tm.lap}` : 'Go', 'nav');
       }
       if (tm.state === 'running') {
         tm.top = Math.max(tm.top, f.speed);
         tm.elapsed = (now - tm.t0) / 1000;
+        const ls = tm.samples[tm.samples.length - 1];
+        if (!ls || a >= ls[0]) tm.samples.push([a, tm.elapsed, f.speed]);
+        tm.delta = liveDelta(tm.ref, a, tm.elapsed);
         tm.voidCount = pr.offset > 60 ? tm.voidCount + 1 : 0;
         if (tm.voidCount >= 5) {
           tm.state = 'void';
           say('Run void, you left the track', 'nav');
         } else if (a > p.total - 20 && tm.track) {
-          tm.state = 'done';
           const s = S.current;
           const car = ST.current.activeCar;
+          const mode = s.noteMode;
+          const splits = buildSplits(tm.samples, p.total, p.corners, (c) => cornerText(c, mode), 3);
           const run: Run = {
             id: uid(), trackId: tm.track.id, driver: s.driverName || 'Me', createdAt: now,
             seconds: tm.elapsed, meters: p.total, topSpeed: tm.top, avgSpeed: p.total / tm.elapsed,
-            car: car ? car.nickname || `${car.make} ${car.model}` : undefined,
+            car: car ? car.nickname || `${car.make} ${car.model}` : undefined, splits,
+            lap: tm.track.lap ? tm.lap : undefined,
           };
-          tm.result = run;
           ST.current.set('runs', (rs) => [run, ...rs]);
-          const c = cloudFrom(s);
-          if (c && tm.track.shared) pushRun(c, run).catch(() => {});
-          say(`Finish. ${fmtDur(tm.elapsed).toLowerCase().replace('min', 'minutes')}`, 'nav');
+          if (supa && tm.track.shared) pushRun(run).catch(() => {});
+          const d = tm.ref ? tm.elapsed - (tm.ref.trace[tm.ref.trace.length - 1] ?? tm.elapsed) : null;
+          const verdict = d == null ? '' : d < 0 ? `, ${Math.abs(d).toFixed(1)} up on the best` : `, ${d.toFixed(1)} off the best`;
+          tm.laps = [...tm.laps, tm.elapsed];
+          tm.result = run;
+          if (tm.track.lap && tm.loop) {
+            // closed loop: roll straight into the next lap
+            say(`Lap ${tm.lap}, ${fmtLap(tm.elapsed)}${verdict}`, 'nav');
+            if (!tm.ref || splits.trace[splits.trace.length - 1] < (tm.ref.trace[tm.ref.trace.length - 1] ?? Infinity)) tm.ref = splits;
+            tm.lap += 1;
+            tm.t0 = now;
+            tm.samples = [];
+            tm.top = 0;
+            r.hint = 0;
+            r.spoken.clear();
+          } else if (tm.track.lap) {
+            // out-and-back: head back to the start, next lap arms itself
+            tm.state = 'done';
+            say(`Finish, ${fmtLap(tm.elapsed)}${verdict}. Heading back to the start.`, 'nav');
+            const track = tm.track;
+            r.autoStart = true;
+            setTimeout(() => {
+              R.current.timer = null;
+              setTimer(null);
+              R.current.pendingTrack = track;
+              routeTrip([{ title: `${track.name} — start`, at: [track.pts[0][0], track.pts[0][1]] }]).then(() => {
+                R.current.mode = 'nav'; setMode('nav'); resetProgress();
+              });
+            }, 2500);
+          } else {
+            tm.state = 'done';
+            say(`Finish, ${fmtLap(tm.elapsed)}${verdict}`, 'nav');
+          }
         }
       }
-      setTimer({ state: tm.state, elapsed: tm.elapsed, top: tm.top, result: tm.result });
+      setTimer({ state: tm.state, elapsed: tm.elapsed, top: tm.top, result: tm.result, delta: tm.delta, lap: tm.lap, laps: tm.laps });
     }
 
     // off the line?
@@ -579,7 +669,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         say(r.pendingTrack ? 'At the start line' : 'You have arrived', 'nav');
         finishTrip();
       }
-    } else if (p.kind === 'line' && p.total - a < 20) {
+    } else if (p.kind === 'line' && p.total - a < 20 && !(r.timer?.loop && r.timer.track?.lap && r.timer.state === 'running')) {
       if (!r.timer) say('End of route', 'nav');
       // keep the result card up for timed runs; stop navigation otherwise
       if (!r.timer) finishTrip();
@@ -647,9 +737,35 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const startCruise = useCallback(async (minutes: number, stop: Stop | null) => {
+    const from = R.current.lastFix?.at;
+    if (!from) { setError('Waiting for GPS…'); return; }
+    setBusy('PLANNING YOUR CRUISE');
+    setError(null);
+    try {
+      const r = await planCruise(from, minutes, stop, S.current);
+      setRouteNote(r.note ?? null);
+      const list: Stop[] = stop ? [stop] : [{ title: r.title, at: from }];
+      const p = makePlan('route', r.title, r.coords, r.seconds, r.maneuvers, r.roundabouts, r.stopsAt);
+      R.current.stops = list;
+      setStops(list);
+      R.current.origin = from;
+      R.current.mode = 'preview';
+      setMode('preview');
+      commitPlan(p);
+      loadHazards(p);
+      setEta({ seconds: r.seconds, delay: 0, live: false });
+    } catch (e: any) {
+      setError(e?.message ?? 'Could not plan a cruise');
+    } finally {
+      setBusy(null);
+    }
+  }, [commitPlan, loadHazards, makePlan]);
+
   const value: Session = {
     fix, permission, mode, stops, plan, along, upcoming, nextManeuver, eta, busy, error,
-    recording, recPts, timer, arrival, builder, tripMeters,
+    recording, recPts, timer, arrival, builder, tripMeters, routeNote, startCruise,
+    crumbs: () => R.current.crumb.slice(),
     routeTo, routeTrip, addStop, removeStop, previewTrack,
     previewLine: (t, l) => previewLine(t, l),
     start, restart, startRoam,

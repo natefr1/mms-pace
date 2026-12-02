@@ -3,7 +3,7 @@
     "name": "MMS Pace",
     "slug": "mms-pace",
     "scheme": "mmspace",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -22,7 +22,10 @@
           "location",
           "audio"
         ],
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSCameraUsageDescription": "MMS Pace uses the camera to record driving clips and gas receipts.",
+        "NSMicrophoneUsageDescription": "MMS Pace records sound with your driving clips.",
+        "NSPhotoLibraryAddUsageDescription": "MMS Pace saves your driving clips to Photos."
       }
     },
     "android": {
@@ -36,7 +39,9 @@
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
-        "VIBRATE"
+        "VIBRATE",
+        "CAMERA",
+        "RECORD_AUDIO"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -48,7 +53,28 @@
           "locationWhenInUsePermission": "MMS Pace uses your location for navigation and live pace notes."
         }
       ],
-      "expo-font"
+      "expo-font",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "MMS Pace uses the camera to record driving clips.",
+          "microphonePermission": "MMS Pace records sound with your driving clips.",
+          "recordAudioAndroid": true
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "savePhotosPermission": "MMS Pace saves your driving clips to Photos.",
+          "isAccessMediaLocationEnabled": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "MMS Pace uses the camera to photograph gas receipts."
+        }
+      ]
     ],
     "runtimeVersion": {
       "policy": "appVersion"

@@ -10,11 +10,11 @@ const box = (c: LngLat, km: number) => {
   return [c[0] - dLng, c[1] - dLat, c[0] + dLng, c[1] + dLat];
 };
 
-async function photon(q: string, near: LngLat | undefined, km: number | null): Promise<GeoResult[]> {
+async function photon(q: string, near: LngLat | undefined, km: number | null, signal?: AbortSignal): Promise<GeoResult[]> {
   let url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=12&lang=en`;
   if (near) url += `&lat=${near[1]}&lon=${near[0]}`;
   if (near && km) url += `&bbox=${box(near, km).map((v) => v.toFixed(5)).join(',')}`;
-  const res = await fetch(url);
+  const res = await fetch(url, { signal });
   if (!res.ok) return [];
   const data = await res.json();
   return (data.features ?? []).map((f: any, i: number) => {
@@ -27,12 +27,12 @@ async function photon(q: string, near: LngLat | undefined, km: number | null): P
   });
 }
 
-async function nominatim(q: string, near: LngLat, km: number): Promise<GeoResult[]> {
+async function nominatim(q: string, near: LngLat, km: number, signal?: AbortSignal): Promise<GeoResult[]> {
   const [w, s, e, n] = box(near, km);
   const url =
     `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&countrycodes=us` +
     `&viewbox=${w},${n},${e},${s}&bounded=1&q=${encodeURIComponent(q)}`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'MMSPace/0.2 (personal app)', 'Accept-Language': 'en' } });
+  const res = await fetch(url, { headers: { 'User-Agent': 'MMSPace/0.3 (personal app)', 'Accept-Language': 'en' }, signal });
   if (!res.ok) return [];
   const data = await res.json();
   return (data ?? []).map((r: any) => {
@@ -47,28 +47,48 @@ async function nominatim(q: string, near: LngLat, km: number): Promise<GeoResult
 
 const looksLikeAddress = (q: string) => /^\s*\d+\s+\S+/.test(q);
 
-export async function searchPlaces(q: string, near?: LngLat): Promise<GeoResult[]> {
-  if (q.trim().length < 2) return [];
-  if (!near) return photon(q, undefined, null);
+const cache = new Map<string, GeoResult[]>();
+const ckey = (q: string, near?: LngLat) => `${q.trim().toLowerCase()}|${near ? `${near[0].toFixed(2)},${near[1].toFixed(2)}` : ''}`;
 
-  // 1) close by (~50 mi), 2) region (~250 mi), 3) only then anywhere
-  const tries: Promise<GeoResult[]>[] = [photon(q, near, 80).catch(() => [])];
-  if (looksLikeAddress(q)) tries.push(nominatim(q, near, 80).catch(() => []));
-  let out = (await Promise.all(tries)).flat();
-  if (out.length < 3) out = out.concat(await photon(q, near, 400).catch(() => []));
-  if (out.length === 0) out = await photon(q, near, null).catch(() => []);
-
-  // de-dupe (same place from both providers) and sort nearest-first within relevance
+function rank(q: string, list: GeoResult[]) {
   const seen: GeoResult[] = [];
-  for (const r of out) {
+  for (const r of list) {
     if (seen.some((s) => s.title === r.title && dist(s.at, r.at) < 150)) continue;
     seen.push(r);
   }
-  // keep provider order for the top match if it's a strong text hit, otherwise distance wins
   const ql = q.toLowerCase();
   return seen
     .map((r, i) => ({ r, score: (r.meters ?? 0) / 1000 + i * 2 - (r.title.toLowerCase().startsWith(ql) ? 8 : 0) }))
     .sort((a, b) => a.score - b.score)
     .map((x) => x.r)
     .slice(0, 12);
+}
+
+/**
+ * Local-first search. `onPartial` fires as soon as nearby results land (usually <300 ms),
+ * then the final list comes back once address/wider lookups finish. Results are cached.
+ */
+export async function searchPlaces(
+  q: string, near?: LngLat, signal?: AbortSignal, onPartial?: (r: GeoResult[]) => void,
+): Promise<GeoResult[]> {
+  if (q.trim().length < 2) return [];
+  const k = ckey(q, near);
+  const hit = cache.get(k);
+  if (hit) return hit;
+  if (!near) {
+    const r = await photon(q, undefined, null, signal);
+    cache.set(k, r);
+    return r;
+  }
+  const local = photon(q, near, 80, signal).catch(() => [] as GeoResult[]);
+  const addr = looksLikeAddress(q) ? nominatim(q, near, 80, signal).catch(() => [] as GeoResult[]) : Promise.resolve([] as GeoResult[]);
+  let out = await local;
+  if (out.length && onPartial) onPartial(rank(q, out));
+  out = out.concat(await addr);
+  if (out.length < 3) out = out.concat(await photon(q, near, 400, signal).catch(() => []));
+  if (out.length === 0) out = await photon(q, near, null, signal).catch(() => []);
+  const ranked = rank(q, out);
+  if (cache.size > 200) cache.clear();
+  cache.set(k, ranked);
+  return ranked;
 }

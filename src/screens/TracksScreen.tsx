@@ -2,7 +2,9 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
-import { cloudFrom, deleteTrack, pullRuns, pullTracks, pushRun, pushTrack } from '../lib/cloud';
+import { pullRuns, pullTracks, pushRun, shareTrack, unshareTrack } from '../lib/social';
+import { compare } from '../lib/timing';
+import { useAuth } from '../state/auth';
 import { fmtDist, fmtDur, fmtLap, fmtPace, fmtSpeed, parseGPX, speedUnit, toGPX } from '../lib/format';
 import { cumulative } from '../lib/geo';
 import { useSession } from '../state/session';
@@ -17,7 +19,8 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
   const store = useStore();
   const ses = useSession();
   const imp = store.settings.imperial;
-  const cloud = cloudFrom(store.settings);
+  const auth = useAuth();
+  const cloud = auth.session ? { user: auth.profile?.username ?? '' } : null;
   const [name, setName] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -31,7 +34,7 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
     setSyncing(true);
     setSyncErr(null);
     try {
-      const [ts, rs] = await Promise.all([pullTracks(cloud), pullRuns(cloud)]);
+      const [ts, rs] = await Promise.all([pullTracks(), pullRuns()]);
       store.set('tracks', (mine) => {
         const byId = new Map(mine.map((t) => [t.id, t]));
         for (const t of ts) {
@@ -47,15 +50,15 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
       // push any of my runs on shared tracks the cloud doesn't have yet
       const cloudIds = new Set(rs.map((r) => r.id));
       const sharedIds = new Set(ts.map((t) => t.id));
-      for (const r of store.runs) if (sharedIds.has(r.trackId) && !cloudIds.has(r.id)) await pushRun(cloud, r).catch(() => {});
+      for (const r of store.runs) if (sharedIds.has(r.trackId) && !cloudIds.has(r.id)) await pushRun(r).catch(() => {});
     } catch (e: any) {
       setSyncErr(e?.message ?? 'Sync failed');
     } finally {
       setSyncing(false);
     }
-  }, [cloud?.url, cloud?.crew, store.runs.length]);
+  }, [auth.session?.user.id, store.runs.length]);
 
-  useEffect(() => { sync(); }, [cloud?.url, cloud?.crew]);
+  useEffect(() => { sync(); }, [auth.session?.user.id]);
 
   const saveRecording = () => {
     const pts = ses.stopRecording();
@@ -74,9 +77,9 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
   const share = async (t: Track) => {
     if (!cloud) { goSetup(); return; }
     try {
-      await pushTrack(cloud, { ...t, owner: t.owner || store.settings.driverName });
+      await shareTrack(t);
       store.set('tracks', (ts) => ts.map((x) => (x.id === t.id ? { ...x, shared: true } : x)));
-      for (const r of store.runs.filter((r) => r.trackId === t.id)) await pushRun(cloud, r).catch(() => {});
+      for (const r of store.runs.filter((r) => r.trackId === t.id)) await pushRun(r).catch(() => {});
     } catch (e: any) {
       Alert.alert('Share failed', e?.message ?? String(e));
     }
@@ -114,7 +117,7 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
         text: 'Delete', style: 'destructive', onPress: () => {
           store.set('tracks', (ts) => ts.filter((x) => x.id !== t.id));
           store.set('runs', (rs) => rs.filter((r) => r.trackId !== t.id));
-          if (t.shared && cloud) deleteTrack(cloud, t.id).catch(() => {});
+          if (t.shared && cloud && (!t.ownerId || t.ownerId === auth.session?.user.id)) unshareTrack(t.id).catch(() => {});
         },
       },
     ]);
@@ -155,10 +158,10 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
         <Icon name={cloud ? 'account-group' : 'account-group-outline'} size={22} color={cloud ? C.accent : C.text40} />
         <View style={{ flex: 1 }}>
           <Text style={{ fontFamily: F.display, fontSize: 17, color: C.text }}>
-            {cloud ? `CREW · ${cloud.crew.toUpperCase()}` : 'CREW LEADERBOARDS OFF'}
+            {cloud ? `SIGNED IN · ${cloud.user.toUpperCase()}` : 'FRIEND LEADERBOARDS OFF'}
           </Text>
           <Body dim style={{ fontSize: 12 }}>
-            {syncErr ?? (cloud ? 'Tap to sync tracks and times with your friend.' : 'Set your name + crew code in Setup to race your friend.')}
+            {syncErr ?? (cloud ? 'Tap to sync shared tracks and times with your friends.' : 'Sign in to race your friends on shared leaderboards.')}
           </Body>
         </View>
         {syncing ? <ActivityIndicator color={C.accent} /> : <Icon name={cloud ? 'sync' : 'chevron-right'} size={20} color={C.text40} />}
@@ -178,7 +181,7 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
                   <Btn small title="Save" onPress={() => {
                     const n = editName.trim();
                     store.set('tracks', (ts) => ts.map((x) => (x.id === t.id ? { ...x, name: n || x.name } : x)));
-                    if (t.shared && cloud && n) pushTrack(cloud, { ...t, name: n }).catch(() => {});
+                    if (t.shared && cloud && n) shareTrack({ ...t, name: n }).catch(() => {});
                     setEditing(null);
                   }} />
                 </View>
@@ -186,6 +189,7 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
                 <Pressable onPress={() => setOpen(isOpen ? null : t.id)} onLongPress={() => { setEditing(t.id); setEditName(t.name); }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                     <Text style={{ fontFamily: F.display, fontSize: 22, color: C.text, flex: 1 }} numberOfLines={1}>{t.name.toUpperCase()}</Text>
+                    {t.lap && <Icon name="sync" size={18} color={C.medium} />}
                     {t.shared && <Icon name="account-group" size={18} color={C.accent} />}
                     <Icon name={isOpen ? 'chevron-up' : 'chevron-down'} size={22} color={C.text40} />
                   </View>
@@ -200,6 +204,7 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
                 {!t.shared && <Btn small kind="bronze" icon="account-multiple-plus" title="Share" onPress={() => share(t)} />}
                 <Btn small kind="ghost" icon="dots-horizontal" title="" onPress={() =>
                   Alert.alert(t.name, undefined, [
+                    { text: t.lap ? 'Make one-way' : 'Make lapable', onPress: () => store.set('tracks', (ts) => ts.map((x) => (x.id === t.id ? { ...x, lap: !x.lap } : x))) },
                     { text: 'Rename', onPress: () => { setEditing(t.id); setEditName(t.name); } },
                     { text: 'Export GPX', onPress: () => exportGPX(t) },
                     { text: 'Delete', style: 'destructive', onPress: () => del(t) },
@@ -217,6 +222,7 @@ export default function TracksScreen({ goDrive, goSetup }: { goDrive: () => void
 
 function Leaderboard({ runs, imperial, me }: { runs: Run[]; imperial: boolean; me: string }) {
   const [board, setBoard] = useState<Board>('time');
+  const [pick, setPick] = useState<string | null>(null);
   if (!runs.length) return <Body dim style={{ fontSize: 13 }}>No runs yet. Hit "Run it" — the timer starts when you cross the start.</Body>;
   const key: Record<Board, (r: Run) => number> = {
     time: (r) => r.seconds,
@@ -231,6 +237,7 @@ function Leaderboard({ runs, imperial, me }: { runs: Run[]; imperial: boolean; m
     avg: (r) => `${fmtSpeed(r.avgSpeed, imperial)} ${speedUnit(imperial)}`,
   };
   const sorted = runs.slice().sort((a, b) => key[board](a) - key[board](b)).slice(0, 20);
+  const best = runs.filter((r) => r.splits).sort((a, b) => a.seconds - b.seconds)[0];
   const leaderOf = (d: string) => sorted.find((r) => r.driver === d);
   const drivers = [...new Set(runs.map((r) => r.driver))];
   return (
@@ -246,13 +253,16 @@ function Leaderboard({ runs, imperial, me }: { runs: Run[]; imperial: boolean; m
         </View>
       )}
       {sorted.map((r, i) => (
-        <View key={r.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }}>
+        <View key={r.id}>
+        <Pressable onPress={() => setPick(pick === r.id ? null : r.id)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }}>
           <Text style={{ fontFamily: F.display, fontSize: 18, width: 30, color: i === 0 ? C.accent : C.text60 }}>P{i + 1}</Text>
           <View style={{ flex: 1 }}>
             <Text style={{ fontFamily: F.display, fontSize: 16, color: r.driver === me ? C.accent : C.text }}>{r.driver.toUpperCase()}</Text>
             <Text style={meta}>{new Date(r.createdAt).toLocaleDateString()}{r.car ? ` · ${r.car.toUpperCase()}` : ''}</Text>
           </View>
           <Text style={{ fontFamily: F.display, fontSize: 18, color: C.text }}>{value[board](r)}</Text>
+        </Pressable>
+        {pick === r.id && <RunDetail run={r} best={best} imperial={imperial} />}
         </View>
       ))}
     </View>
@@ -264,3 +274,42 @@ const input = {
   backgroundColor: C.surfaceHi, borderRadius: R.sm, borderWidth: 1, borderColor: C.border,
   color: C.text, fontFamily: F.bodyMed, fontSize: 15, paddingHorizontal: 12, paddingVertical: 10,
 } as const;
+
+/** Sector + corner breakdown for one run, against the fastest run with splits. */
+function RunDetail({ run, best, imperial }: { run: Run; best?: Run; imperial: boolean }) {
+  if (!run.splits) return <Body dim style={{ fontSize: 12, marginLeft: 40 }}>No splits on this run (recorded before splits existed).</Body>;
+  const sp = (ms: number) => `${fmtSpeed(ms, imperial)} ${speedUnit(imperial).toLowerCase()}`;
+  const cmp = best && best.id !== run.id && best.splits ? compare(run.splits, best.splits, sp) : null;
+  return (
+    <View style={{ marginLeft: 40, gap: 6, paddingBottom: 8 }}>
+      <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+        {run.splits.sectors.map((s, i) => {
+          const d = cmp?.sectors[i];
+          return (
+            <Text key={i} style={[sector, d != null && { color: d <= 0 ? C.accent : C.hard }]}>
+              S{i + 1} {fmtLap(s)}{d != null ? ` (${d <= 0 ? '−' : '+'}${Math.abs(d).toFixed(1)})` : ''}
+            </Text>
+          );
+        })}
+      </View>
+      {cmp && cmp.losses.map((l, i) => (
+        <Text key={i} style={turn}><Text style={{ color: C.hard }}>+{l.delta.toFixed(1)}s </Text>{l.label}{l.why ? ` · ${l.why}` : ''}</Text>
+      ))}
+      {cmp && cmp.gains.slice(0, 2).map((l, i) => (
+        <Text key={`g${i}`} style={turn}><Text style={{ color: C.accent }}>−{Math.abs(l.delta).toFixed(1)}s </Text>{l.label}</Text>
+      ))}
+      {run.splits.corners.slice(0, 12).map((c, i) => (
+        <Text key={`c${i}`} style={turn}>
+          {i + 1}. {c.label} · {(c.exit - c.entry).toFixed(1)}s · min {sp(c.minSpeed)}
+          {cmp?.corners[i] && Math.abs(cmp.corners[i].delta) > 0.05 ? (
+            <Text style={{ color: cmp.corners[i].delta > 0 ? C.hard : C.accent }}> {cmp.corners[i].delta > 0 ? '+' : '−'}{Math.abs(cmp.corners[i].delta).toFixed(1)}</Text>
+          ) : null}
+        </Text>
+      ))}
+      {cmp && <Text style={meta}>VS {best!.driver.toUpperCase()} · {fmtLap(best!.seconds)}</Text>}
+    </View>
+  );
+}
+
+const sector = { fontFamily: F.display, fontSize: 13, color: C.text, backgroundColor: C.surfaceHi, paddingHorizontal: 8, paddingVertical: 3, borderRadius: R.sm, overflow: 'hidden' } as const;
+const turn = { fontFamily: F.bodyMed, fontSize: 12, color: C.text80 } as const;

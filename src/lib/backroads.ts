@@ -1,41 +1,49 @@
-// "Find me a drive": scores real roads around you by how much they bend, then matches them to a mood.
+// "Find me a drive": scores real roads around you on bends, stop lights, how built-up the area is,
+// and whether you've driven them before, then ranks them for the mood you pick.
 import { LngLat, angleDiff, bearing, dist, resample } from './geo';
+import { drivenFraction } from './memory';
 import { overpass } from './overpass';
 
-export type Mood = 'twisty' | 'cruise' | 'quick' | 'long';
+export type Mood = 'twisty' | 'quick' | 'cruise' | 'long' | 'new';
 
 export const MOODS: { k: Mood; label: string; icon: string; blurb: string; radiusKm: number; classes: string; minKm: number; maxKm: number }[] = [
-  { k: 'twisty', label: 'Twisty', icon: 'snake', blurb: 'Most bends per mile', radiusKm: 30, classes: 'secondary|tertiary|unclassified', minKm: 1.5, maxKm: 40 },
-  { k: 'quick', label: 'Quick rip', icon: 'lightning-bolt', blurb: 'Short and close, bendy', radiusKm: 12, classes: 'secondary|tertiary|unclassified', minKm: 1, maxKm: 6 },
-  { k: 'cruise', label: 'Chill cruise', icon: 'weather-sunset', blurb: 'Flowing, no stop-and-go', radiusKm: 35, classes: 'primary|secondary|tertiary', minKm: 4, maxKm: 40 },
-  { k: 'long', label: 'Long haul', icon: 'road-variant', blurb: 'Far out, long backroads', radiusKm: 70, classes: 'secondary|tertiary', minKm: 8, maxKm: 120 },
+  { k: 'twisty', label: 'Twisty', icon: 'snake', blurb: 'Most bends, fewest lights', radiusKm: 35, classes: 'secondary|tertiary|unclassified', minKm: 1.5, maxKm: 40 },
+  { k: 'quick', label: 'Quick rip', icon: 'lightning-bolt', blurb: 'Close by and bendy', radiusKm: 12, classes: 'secondary|tertiary|unclassified', minKm: 1, maxKm: 6 },
+  { k: 'cruise', label: 'Chill cruise', icon: 'weather-sunset', blurb: 'Flowing, out of town', radiusKm: 40, classes: 'primary|secondary|tertiary|unclassified', minKm: 4, maxKm: 50 },
+  { k: 'long', label: 'Long haul', icon: 'road-variant', blurb: 'Far out, long backroads', radiusKm: 75, classes: 'secondary|tertiary|unclassified', minKm: 8, maxKm: 120 },
+  { k: 'new', label: 'New roads', icon: 'map-marker-question', blurb: "Roads you've never driven", radiusKm: 30, classes: 'secondary|tertiary|unclassified', minKm: 1.5, maxKm: 40 },
 ];
 
 export type Backroad = {
   id: string;
   name: string;
   km: number;
-  bendPerKm: number; // degrees of turning per km (excluding junction kinks)
-  rating: number; // 1-5
+  bendPerKm: number;
+  lightsPerKm: number;
+  rural: number; // 0 = downtown … 1 = middle of nowhere
+  driven: number; // 0–1 already driven
+  rating: number; // 1–5
   start: LngLat;
   end: LngLat;
   fromYouKm: number;
   line: LngLat[];
+  why: string;
 };
 
-type Way = { name: string; geom: LngLat[]; len: number; turn: number };
+type Way = { name: string; geom: LngLat[] };
+type Area = { ways: Way[]; signals: LngLat[]; towns: { at: LngLat; city: boolean }[] };
 
-function wayStats(geom: LngLat[]) {
-  const { pts, s } = resample(geom, 10);
+function turnPerKm(line: LngLat[]) {
+  const { pts, s } = resample(line, 10);
   let turn = 0;
   for (let i = 1; i < pts.length - 1; i++) {
     const d = Math.abs(angleDiff(bearing(pts[i - 1], pts[i]), bearing(pts[i], pts[i + 1])));
-    if (d < 40) turn += d; // ignore sharp kinks — those are usually junction artefacts
+    if (d < 40) turn += d; // sharp kinks are usually junction artefacts
   }
-  return { len: s[s.length - 1] ?? 0, turn };
+  const km = (s[s.length - 1] ?? 0) / 1000;
+  return { km, bendPerKm: km > 0 ? turn / km : 0 };
 }
 
-/** Chain ways that share endpoints into one continuous road (per name). */
 function chain(ways: Way[]): LngLat[][] {
   const key = (p: LngLat) => `${p[0].toFixed(5)},${p[1].toFixed(5)}`;
   const left = ways.map((w) => w.geom.slice());
@@ -64,64 +72,117 @@ function chain(ways: Way[]): LngLat[][] {
   return chains;
 }
 
-const cache = new Map<string, { at: number; ways: Way[] }>();
-
-export async function findBackroads(at: LngLat, mood: Mood): Promise<Backroad[]> {
-  const m = MOODS.find((x) => x.k === mood)!;
-  const ck = `${mood}:${at[0].toFixed(2)},${at[1].toFixed(2)}`;
-  let ways = cache.get(ck)?.ways;
-  if (!ways) {
-    const q = `[out:json][timeout:60];
-      way[highway~"^(${m.classes})$"][name](around:${m.radiusKm * 1000},${at[1]},${at[0]});
-      out tags geom;`;
-    const data: any = await overpass(q);
-    ways = [];
-    for (const el of data.elements ?? []) {
-      if (!el.geometry || el.geometry.length < 3) continue;
-      const geom = el.geometry.map((g: any) => [g.lon, g.lat] as LngLat);
-      const st = wayStats(geom);
-      ways.push({ name: el.tags.name, geom, ...st });
-    }
-    cache.set(ck, { at: Date.now(), ways });
+/** spatial hash for signal lookups */
+function signalIndex(signals: LngLat[]) {
+  const G = 0.002;
+  const m = new Map<string, LngLat[]>();
+  for (const s of signals) {
+    const k = `${Math.floor(s[0] / G)}:${Math.floor(s[1] / G)}`;
+    m.set(k, [...(m.get(k) ?? []), s]);
   }
+  return (line: LngLat[]) => {
+    const seen = new Set<LngLat>();
+    for (const p of resample(line, 25).pts) {
+      const gx = Math.floor(p[0] / G), gy = Math.floor(p[1] / G);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++)
+        for (const s of m.get(`${gx + dx}:${gy + dy}`) ?? []) if (!seen.has(s) && dist(p, s) < 30) seen.add(s);
+    }
+    return seen.size;
+  };
+}
 
-  // group by road name, chain the pieces, score each continuous stretch
+const cache = new Map<string, Area>();
+
+async function loadArea(at: LngLat, radiusKm: number, classes: string): Promise<Area> {
+  const ck = `${classes}:${radiusKm}:${at[0].toFixed(2)},${at[1].toFixed(2)}`;
+  const hit = cache.get(ck);
+  if (hit) return hit;
+  const r = radiusKm * 1000, ll = `${at[1]},${at[0]}`;
+  const q = `[out:json][timeout:90];
+    way[highway~"^(${classes})$"][name](around:${r},${ll})->.w;
+    .w out tags geom;
+    node[highway=traffic_signals](around:${r},${ll});
+    out skel;
+    node[place~"^(city|town)$"](around:${r + 15000},${ll});
+    out tags;`;
+  const data: any = await overpass(q);
+  const area: Area = { ways: [], signals: [], towns: [] };
+  for (const el of data.elements ?? []) {
+    if (el.type === 'way' && el.geometry?.length > 2)
+      area.ways.push({ name: el.tags.name, geom: el.geometry.map((g: any) => [g.lon, g.lat] as LngLat) });
+    else if (el.type === 'node' && el.tags?.place)
+      area.towns.push({ at: [el.lon, el.lat], city: el.tags.place === 'city' });
+    else if (el.type === 'node') area.signals.push([el.lon, el.lat]);
+  }
+  cache.set(ck, area);
+  return area;
+}
+
+/** 0 = in a city centre, 1 = well away from any town */
+function ruralness(p: LngLat, towns: Area['towns']) {
+  let r = 1;
+  for (const t of towns) {
+    const km = dist(p, t.at) / 1000;
+    const reach = t.city ? 14 : 5;
+    if (km < reach) r = Math.min(r, km / reach);
+  }
+  return r;
+}
+
+export async function findBackroads(at: LngLat, mood: Mood, center?: LngLat, radiusKm?: number): Promise<Backroad[]> {
+  const m = MOODS.find((x) => x.k === mood)!;
+  const c = center ?? at;
+  const area = await loadArea(c, radiusKm ?? m.radiusKm, m.classes);
+  const countSignals = signalIndex(area.signals);
+
   const byName = new Map<string, Way[]>();
-  for (const w of ways) byName.set(w.name, [...(byName.get(w.name) ?? []), w]);
+  for (const w of area.ways) byName.set(w.name, [...(byName.get(w.name) ?? []), w]);
 
   const out: Backroad[] = [];
   for (const [name, ws] of byName) {
     for (const line of chain(ws)) {
-      const st = wayStats(line);
-      const km = st.len / 1000;
+      const { km, bendPerKm } = turnPerKm(line);
       if (km < m.minKm || km > m.maxKm) continue;
-      const bendPerKm = st.turn / km;
       const start = line[0], end = line[line.length - 1];
       const near = dist(at, start) < dist(at, end) ? start : end;
-      const far = near === start ? end : start;
+      const lights = countSignals(line);
+      const mid = line[Math.floor(line.length / 2)];
+      const rural = ruralness(mid, area.towns);
+      const driven = drivenFraction(line);
       out.push({
-        id: `${name}:${start[0].toFixed(4)}`,
-        name, km, bendPerKm,
-        rating: 0,
-        start: near, end: far,
+        id: `${name}:${start[0].toFixed(4)}:${start[1].toFixed(4)}`,
+        name, km, bendPerKm, lightsPerKm: lights / km, rural, driven, rating: 0,
+        start: near, end: near === start ? end : start,
         fromYouKm: dist(at, near) / 1000,
         line: near === start ? line : line.slice().reverse(),
+        why: '',
       });
     }
   }
 
-  // mood-specific ranking
   const score = (r: Backroad) => {
+    const lightsPen = Math.min(r.lightsPerKm, 4) * 25; // every light/km hurts a lot
+    const ruralBonus = r.rural * 40;
+    const newBonus = (1 - r.driven) * 15;
     switch (mood) {
-      case 'twisty': return r.bendPerKm * Math.min(1, r.km / 4) - r.fromYouKm * 0.4;
-      case 'quick': return r.bendPerKm - r.fromYouKm * 3;
-      case 'cruise': return Math.min(r.bendPerKm, 120) * 0.6 + r.km * 2 - r.fromYouKm * 0.3;
-      case 'long': return r.km * 1.5 + r.bendPerKm * 0.3;
+      case 'twisty': return r.bendPerKm * Math.min(1, r.km / 4) - lightsPen + ruralBonus + newBonus - r.fromYouKm * 0.4;
+      case 'quick': return r.bendPerKm - lightsPen * 0.6 - r.fromYouKm * 3 + newBonus * 0.5;
+      case 'cruise': return Math.min(r.bendPerKm, 120) * 0.5 + r.km * 2 - lightsPen * 1.3 + ruralBonus * 1.5 - r.fromYouKm * 0.3;
+      case 'long': return r.km * 1.5 + r.bendPerKm * 0.3 - lightsPen + ruralBonus;
+      case 'new': return (1 - r.driven) * 120 + r.bendPerKm * 0.4 - lightsPen + ruralBonus * 0.5 - r.fromYouKm * 0.4;
     }
   };
   out.sort((a, b) => score(b) - score(a));
   const top = out.slice(0, 15);
   const maxBend = Math.max(...top.map((r) => r.bendPerKm), 1);
-  for (const r of top) r.rating = Math.max(1, Math.round((r.bendPerKm / maxBend) * 5));
+  for (const r of top) {
+    r.rating = Math.max(1, Math.round((r.bendPerKm / maxBend) * 5));
+    const bits: string[] = [];
+    bits.push(r.lightsPerKm < 0.15 ? 'no lights' : `${Math.round(r.lightsPerKm * r.km)} lights`);
+    if (r.rural > 0.7) bits.push('out of town');
+    if (r.driven < 0.1) bits.push('new to you');
+    else if (r.driven > 0.8) bits.push('driven before');
+    r.why = bits.join(' · ');
+  }
   return top;
 }

@@ -2,7 +2,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CarModel } from '../data/cars';
 import { LngLat } from '../lib/geo';
+import type { RouteMode } from '../lib/modes';
 import { NoteMode } from '../lib/paceNotes';
+import type { Splits } from '../lib/timing';
 import { DEFAULT_VALHALLA } from '../lib/routing';
 
 export type Settings = {
@@ -39,6 +41,8 @@ export type Run = {
   topSpeed: number; // m/s
   avgSpeed: number; // m/s
   car?: string;
+  splits?: Splits;
+  lap?: number; // lap number when the track is lapped
 };
 
 export type Track = {
@@ -51,7 +55,9 @@ export type Track = {
   pts: TrackPoint[];
   drawn?: boolean; // made on the map, not driven
   owner?: string;
-  shared?: boolean; // pushed to the crew
+  ownerId?: string;
+  shared?: boolean; // shared with friends
+  lap?: boolean; // lapable: keeps timing laps (closed loops) or runs back to the start (out-and-back)
 };
 
 export type PinKind = 'home' | 'school' | 'work' | 'custom';
@@ -73,6 +79,32 @@ export type TripRecord = {
   at: number;
   meters: number;
   seconds: number;
+  top?: number;
+  splits?: Splits;
+  mode?: string;
+};
+
+export type GasEntry = {
+  id: string;
+  at: number;
+  gallons: number;
+  pricePerGal: number;
+  total: number;
+  station?: string;
+  full: boolean;
+  odo: number; // lifetime metres driven (app odometer) when filled
+  carId?: string;
+  receipt?: string; // photo uri
+};
+
+export type Clip = {
+  id: string;
+  at: number;
+  uri: string; // local video file
+  seconds: number;
+  title: string;
+  line: [number, number][]; // where you were driving
+  meters: number;
 };
 
 export type DriveStyle = 'cruise' | 'spirited' | 'track';
@@ -88,6 +120,11 @@ type Persisted = {
   pins: Pin[];
   trips: TripRecord[];
   day: { date: string; meters: number; seconds: number };
+  life: { meters: number; seconds: number; top: number; trips: number; longest: number };
+  gas: GasEntry[];
+  clips: Clip[];
+  routeMode: RouteMode;
+  showHeat: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -129,6 +166,11 @@ const DEFAULTS: Persisted = {
   pins: DEFAULT_PINS,
   trips: [],
   day: { date: today(), meters: 0, seconds: 0 },
+  life: { meters: 0, seconds: 0, top: 0, trips: 0, longest: 0 },
+  gas: [],
+  clips: [],
+  routeMode: 'fastest',
+  showHeat: false,
 };
 
 const KEY = 'mmspace:v1';

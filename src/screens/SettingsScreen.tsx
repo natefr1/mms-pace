@@ -1,7 +1,7 @@
 import * as Updates from 'expo-updates';
 import React from 'react';
 import { Pressable, Switch, Text, TextInput, View } from 'react-native';
-import { cloudBaked, cloudFrom } from '../lib/cloud';
+import { useAuth } from '../state/auth';
 import { NoteMode } from '../lib/paceNotes';
 import { DEFAULT_VALHALLA } from '../lib/routing';
 import { Settings, useStore } from '../state/store';
@@ -11,7 +11,7 @@ import Screen from '../ui/Screen';
 
 export default function SettingsScreen() {
   const { settings: s, setSetting } = useStore();
-  const cloud = cloudFrom(s);
+  const auth = useAuth();
 
   const Toggle = ({ label, k }: { label: string; k: keyof Settings }) => (
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -70,24 +70,16 @@ export default function SettingsScreen() {
         <Toggle label="Co-driver mode (screen + haptics, no audio)" k="coDriver" />
       </Card>
 
-      <Label style={{ marginTop: 22 }} icon="account-group">Crew & leaderboards</Label>
+      <Label style={{ marginTop: 22 }} icon="account">Driver</Label>
       <Card style={{ marginTop: 10, gap: 14 }}>
-        <Field label="Your driver name" k="driverName" placeholder="Nathan" caps />
-        <Field label="Crew code (same on both phones)" k="crewCode" placeholder="e.g. memorial-boys" />
+        <Field label="Name on leaderboards" k="driverName" placeholder="Nathan" caps />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Icon name={cloud ? 'cloud-check' : 'cloud-off-outline'} size={18} color={cloud ? C.accent : C.text40} />
+          <Icon name={auth.session ? 'cloud-check' : 'cloud-off-outline'} size={18} color={auth.session ? C.accent : C.text40} />
           <Body dim style={{ fontSize: 12, flex: 1 }}>
-            {cloud ? 'Online — shared tracks and times sync with your crew.'
-              : cloudBaked() ? 'Add a driver name and crew code to go online.'
-              : 'Leaderboards stay on this phone until the crew server is connected.'}
+            {auth.session ? `Signed in as @${auth.profile?.username ?? ''}. Friends, chat and shared leaderboards are live.`
+              : auth.online ? 'Offline. Sign in from the Crew tab to race friends.' : 'This build has no online server.'}
           </Body>
         </View>
-        {!cloudBaked() && (
-          <>
-            <Field label="Crew server URL (Supabase)" k="cloudUrl" placeholder="https://xxxx.supabase.co" />
-            <Field label="Crew server key (anon)" k="cloudKey" placeholder="eyJ…" secure />
-          </>
-        )}
       </Card>
 
       <Label style={{ marginTop: 22 }} icon="navigation-variant">Navigation</Label>
@@ -122,7 +114,7 @@ export default function SettingsScreen() {
           {Updates.isEnabled ? `Updates on · ${Updates.channel ?? 'production'} · ${Updates.updateId?.slice(0, 8) ?? 'built-in'}` : 'Over-the-air updates not set up in this build'}
         </Body>
         <Body dim style={{ fontSize: 12 }}>
-          Map data © OpenStreetMap contributors. Tiles: OpenFreeMap. Routing: Valhalla. Search: Photon, Nominatim. Traffic: TomTom.
+          Map data © OpenStreetMap contributors (openstreetmap.org/copyright). Tiles: OpenFreeMap © OpenMapTiles. Routing: Valhalla. Search: Photon, Nominatim. Traffic: TomTom.
           Pace notes are a guide — drive to what you see.
         </Body>
       </Card>

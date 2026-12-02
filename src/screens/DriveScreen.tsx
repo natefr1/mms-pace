@@ -3,7 +3,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { fmtClock, fmtCountdown, fmtDist, fmtDur, fmtLap, fmtPace, fmtSpeed, rangeMeters, speedUnit } from '../lib/format';
-import { LngLat, bbox } from '../lib/geo';
+import { LngLat, bbox, dist } from '../lib/geo';
+import { heatmapGeo, onMemoryChange, predictDestination } from '../lib/memory';
+import { ROUTE_MODES } from '../lib/modes';
+import { compare } from '../lib/timing';
 import { nearbyFuel } from '../lib/overpass';
 import { Note } from '../lib/paceNotes';
 import { useSession } from '../state/session';
@@ -11,7 +14,9 @@ import { today, useStore } from '../state/store';
 import { C, F, R, severityColor } from '../theme';
 import Glass from '../ui/Glass';
 import { Body, Btn, CalloutPill, Chip, H, Icon, IconName, Label, Stat, Wordmark } from '../ui/kit';
+import ClipCam from '../ui/ClipCam';
 import { mapStyle } from '../ui/mapStyle';
+import CruiseSheet from './CruiseSheet';
 import BackroadsSheet from './BackroadsSheet';
 import SearchSheet, { SearchMode } from './SearchSheet';
 
@@ -34,6 +39,11 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
   const cam = useRef<CameraRef>(null);
   const [search, setSearch] = useState<SearchMode | null>(null);
   const [backroads, setBackroads] = useState(false);
+  const [cruise, setCruise] = useState(false);
+  const [clipCam, setClipCam] = useState(false);
+  const [heatTick, setHeatTick] = useState(0);
+  useEffect(() => onMemoryChange(() => setHeatTick((t) => t + 1)), []);
+  const heat = useMemo(() => (store.showHeat ? heatmapGeo() : EMPTY), [store.showHeat, heatTick]);
   const [follow, setFollow] = useState(true);
   const driving = ses.mode === 'nav' || ses.mode === 'roam';
   const building = !!ses.builder;
@@ -78,8 +88,7 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
         mapStyle={mapStyle}
         logo={false}
         compass={false}
-        attribution
-        attributionPosition={{ top: insets.top + 6, right: 8 }}
+        attribution={false}
         tintColor={C.accent}
         onPress={(e) => { if (building) ses.builderTap(e.nativeEvent.lngLat as LngLat); }}
         onRegionWillChange={(e) => { if (e.nativeEvent.userInteraction) setFollow(false); }}
@@ -91,6 +100,17 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
           zoom={driving && follow ? 16.2 : undefined}
           pitch={driving && follow ? 55 : undefined}
         />
+        <GeoJSONSource id="heat" data={heat}>
+          <Layer id="heat-layer" type="heatmap" maxzoom={17}
+            paint={{
+              'heatmap-weight': ['interpolate', ['linear'], ['get', 'n'], 1, 0.4, 10, 1],
+              'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 8, 0.6, 15, 1.6],
+              'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 8, 2, 13, 6, 16, 12],
+              'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'],
+                0, 'rgba(52,211,198,0)', 0.2, 'rgba(52,211,198,0.35)', 0.5, 'rgba(52,211,198,0.7)', 0.8, '#E0A43A', 1, '#E5484D'],
+              'heatmap-opacity': 0.85,
+            }} />
+        </GeoJSONSource>
         <GeoJSONSource id="pins" data={pinGeo}>
           <Layer id="pin-dot" type="circle" paint={{ 'circle-radius': 7, 'circle-color': C.bronze, 'circle-stroke-color': C.accent, 'circle-stroke-width': 2 }} />
           <Layer id="pin-label" type="symbol" minzoom={11}
@@ -136,7 +156,12 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
           <>
             <View style={st.brandRow}>
               <Wordmark size={20} />
-              {ses.recording && <Chip icon="record-circle" color={C.hard} text={`REC ${fmtDist(ses.tripMeters, imp)}`} />}
+              <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                {ses.recording && <Chip icon="record-circle" color={C.hard} text={`REC ${fmtDist(ses.tripMeters, imp)}`} />}
+                <Pressable onPress={() => store.set('showHeat', !store.showHeat)} style={[st.mapBtn, store.showHeat && { backgroundColor: C.accent }]}>
+                  <Icon name="fire" size={18} color={store.showHeat ? C.onAccent : C.accent} />
+                </Pressable>
+              </View>
             </View>
             <Pressable onPress={() => setSearch('go')}>
               <Glass style={st.search} tint={GLASS_TINT} interactive>
@@ -146,6 +171,7 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
               </Glass>
             </Pressable>
             <QuickPins onGo={(s) => ses.routeTo(s)} />
+            <Routine />
           </>
         )}
         {building && <BuilderTop />}
@@ -159,6 +185,7 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
           </Glass>
         )}
         {ses.timer && ses.timer.state !== 'done' && driving && <TimerPill />}
+        {clipCam && driving && <View style={{ position: 'absolute', right: 14, top: insets.top + 96 }}><ClipCam onClose={() => setClipCam(false)} /></View>}
         {driving && <CalloutStack notes={ses.upcoming} along={ses.along} imperial={imp} roam={ses.mode === 'roam'} loading={!ses.plan} />}
       </View>
 
@@ -187,10 +214,13 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
           <>
             <IdleStats />
             <View style={{ flexDirection: 'row', gap: 8 }}>
-              <Btn title="Free Roam" icon="steering" onPress={ses.startRoam} style={{ flex: 1.2 }} />
+              <Btn title="Free Roam" icon="steering" onPress={ses.startRoam} style={{ flex: 1.15 }} />
+              <Btn title="Cruise" icon="weather-sunset" kind="bronze" onPress={() => setCruise(true)} style={{ flex: 1 }} />
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
               <Btn title="Find a drive" icon="compass-rose" kind="bronze" onPress={() => setBackroads(true)} style={{ flex: 1 }} />
               <Btn
-                title=""
+                title={ses.recording ? 'Stop' : 'Record'}
                 icon={ses.recording ? 'stop' : 'record-circle-outline'}
                 kind={ses.recording ? 'danger' : 'ghost'}
                 onPress={() => (ses.recording ? onOpenTab('tracks') : ses.startRecording())}
@@ -200,12 +230,13 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
         )}
 
         {ses.mode === 'preview' && ses.plan && <PreviewSheet onAddStop={() => setSearch('stop')} />}
-        {driving && <Hud />}
+        {driving && <Hud clip={clipCam} onClip={() => setClipCam((c) => !c)} />}
         {building && <BuilderBar onSaved={() => onOpenTab('tracks')} />}
       </View>
 
       {search && <SearchSheet mode={search} onClose={() => setSearch(null)} />}
       {backroads && <BackroadsSheet onClose={() => setBackroads(false)} />}
+      {cruise && <CruiseSheet onClose={() => setCruise(false)} />}
     </View>
   );
 }
@@ -225,6 +256,23 @@ function QuickPins({ onGo }: { onGo: (s: { title: string; at: LngLat }) => void 
         </Pressable>
       ))}
     </View>
+  );
+}
+
+function Routine() {
+  const { pins } = useStore();
+  const ses = useSession();
+  const [tick, setTick] = useState(0);
+  useEffect(() => { const t = setInterval(() => setTick((x) => x + 1), 60000); return () => clearInterval(t); }, []);
+  const guess = useMemo(() => predictDestination(ses.fix?.at ?? null), [tick, ses.fix == null]);
+  if (!guess) return null;
+  const pin = pins.find((p) => p.at && dist(p.at, guess.at) < 250);
+  const name = pin?.name ?? 'your usual spot';
+  return (
+    <Pressable onPress={() => ses.routeTo({ title: pin?.name ?? 'Usual spot', at: guess.at })} style={st.routine}>
+      <Icon name="brain" size={16} color={C.onAccent} />
+      <Text style={st.routineT} numberOfLines={1}>HEADING TO {name.toUpperCase()}? · USUALLY {guess.usual}</Text>
+    </Pressable>
   );
 }
 
@@ -254,7 +302,7 @@ function MiniStat({ v, u, color = C.text }: { v: string; u: string; color?: stri
 
 /* ---------------------------------------------------------------- driving */
 
-function Hud() {
+function Hud({ clip, onClip }: { clip: boolean; onClip: () => void }) {
   const { settings, day } = useStore();
   const ses = useSession();
   const imp = settings.imperial;
@@ -289,6 +337,7 @@ function Hud() {
         <Cell v={fmtDist(dayM, imp)} u="TODAY" />
       </View>
       <View style={{ gap: 8 }}>
+        <Pressable onPress={onClip} style={[st.roundBtn, clip && { backgroundColor: C.accent }]}><Icon name="video" size={20} color={clip ? C.onAccent : C.text} /></Pressable>
         <Pressable onPress={ses.restart} style={st.roundBtn}><Icon name="restart" size={20} color={C.text} /></Pressable>
         <Pressable onPress={ses.stop} style={[st.roundBtn, { backgroundColor: C.hard }]}><Icon name="close" size={22} color="#fff" /></Pressable>
       </View>
@@ -307,9 +356,14 @@ function Cell({ v, u, color = C.text }: { v: string; u: string; color?: string }
 
 function TimerPill() {
   const t = useSession().timer!;
-  const label = t.state === 'armed' ? 'TIMER ARMED · CROSS THE LINE' : t.state === 'void' ? 'RUN VOID' : fmtLap(t.elapsed);
+  const label = t.state === 'armed' ? 'TIMER ARMED · CROSS THE LINE' : t.state === 'void' ? 'RUN VOID' : `${t.lap > 1 ? `L${t.lap}  ` : ''}${fmtLap(t.elapsed)}`;
   return (
-    <View style={{ alignItems: 'center' }}>
+    <View style={{ alignItems: 'center', gap: 4 }}>
+      {t.state === 'running' && t.delta != null && (
+        <Text style={[st.delta, { backgroundColor: t.delta <= 0 ? C.accent : C.hard, color: t.delta <= 0 ? C.onAccent : '#fff' }]}>
+          {t.delta <= 0 ? '−' : '+'}{Math.abs(t.delta).toFixed(1)}
+        </Text>
+      )}
       <View style={[st.timer, t.state === 'void' && { backgroundColor: C.hard }, t.state === 'running' && { backgroundColor: C.accent }]}>
         <Icon name="timer-outline" size={18} color={t.state === 'running' ? C.onAccent : C.text} />
         <Text style={[st.timerT, t.state === 'running' && { color: C.onAccent, fontSize: 26 }]}>{label}</Text>
@@ -360,6 +414,21 @@ function PreviewSheet({ onAddStop }: { onAddStop: () => void }) {
         {p.trackId ? 'Timed track' : p.kind === 'route' ? (ses.eta?.live ? 'Fastest · live traffic' : 'Fastest route') : 'Saved track'}
       </Label>
       <H a={p.title} size={26} style={{ marginTop: 2 }} />
+      {p.kind === 'route' && !p.trackId && (
+        <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+          {ROUTE_MODES.map((m) => {
+            const on = store.routeMode === m.k;
+            return (
+              <Pressable key={m.k} onPress={() => { store.set('routeMode', m.k); ses.routeTrip(ses.stops, m.k); }}
+                style={[st.mode, on && { backgroundColor: C.accent, borderColor: C.accent }]}>
+                <Icon name={m.icon as any} size={14} color={on ? C.onAccent : C.accent} />
+                <Text style={[st.modeT, on && { color: C.onAccent }]} numberOfLines={1}>{m.label.toUpperCase()}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+      {ses.routeNote && p.kind === 'route' && <Body dim style={{ fontSize: 12, marginTop: 4 }}>{ses.routeNote}</Body>}
 
       {p.kind === 'route' && (
         <View style={{ marginTop: 8, gap: 4 }}>
@@ -488,6 +557,19 @@ function ArrivalCard() {
         <Stat value={fmtDur(a.seconds)} label="Time" />
         <Stat value={fmtSpeed(a.top, imp)} unit={speedUnit(imp)} label="Top" color={C.accent} />
       </View>
+      {a.vsLast && (
+        <View style={{ marginTop: 10, gap: 4 }}>
+          <Text style={[st.cmpHead, { color: a.vsLast.total <= 0 ? C.accent : C.hard }]}>
+            {a.vsLast.total <= 0 ? `${fmtDur(-a.vsLast.total)} FASTER` : `${fmtDur(a.vsLast.total)} SLOWER`} THAN LAST TIME
+          </Text>
+          {a.vsLast.turns.map((t, i) => (
+            <Text key={i} style={st.cmpRow} numberOfLines={1}>
+              <Text style={{ color: t.delta > 0 ? C.hard : C.accent }}>{t.delta > 0 ? '+' : '−'}{Math.abs(Math.round(t.delta))}s </Text>
+              {t.text}
+            </Text>
+          ))}
+        </View>
+      )}
       <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
         <Btn small title="Head back" icon="keyboard-return" style={{ flex: 1 }}
           onPress={() => ses.routeTo({ title: 'Back to start', at: a.origin })} />
@@ -506,6 +588,8 @@ function RunResult() {
   const board = store.runs.filter((x) => x.trackId === r.trackId).sort((a, b) => a.seconds - b.seconds);
   const pos = board.findIndex((x) => x.id === r.id) + 1;
   const track = store.tracks.find((t) => t.id === r.trackId);
+  const ref = board.find((x) => x.id !== r.id && x.splits);
+  const cmp = r.splits && ref?.splits ? compare(r.splits, ref.splits, (ms) => `${fmtSpeed(ms, imp)} ${speedUnit(imp).toLowerCase()}`) : null;
   return (
     <View style={[st.sheet, { borderColor: C.accent }]}>
       <Label icon="trophy">{pos === 1 ? 'New record' : `P${pos} of ${board.length}`}</Label>
@@ -515,6 +599,25 @@ function RunResult() {
         <Stat value={fmtPace(r.avgSpeed)} unit="M/MIN" label="Pace" />
         <Stat value={fmtSpeed(r.topSpeed, imp)} unit={speedUnit(imp)} label="Top" />
       </View>
+      {cmp && ref && (
+        <View style={{ marginTop: 10, gap: 4 }}>
+          <Text style={[st.cmpHead, { color: cmp.total <= 0 ? C.accent : C.hard }]}>
+            {cmp.total <= 0 ? '−' : '+'}{Math.abs(cmp.total).toFixed(1)}S VS {ref.driver.toUpperCase()}'S BEST
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {cmp.sectors.map((d, i) => (
+              <Text key={i} style={[st.sector, { backgroundColor: d <= 0 ? C.accentDim : 'rgba(229,72,77,0.18)', color: d <= 0 ? C.accent : C.hard }]}>
+                S{i + 1} {d <= 0 ? '−' : '+'}{Math.abs(d).toFixed(1)}
+              </Text>
+            ))}
+          </View>
+          {cmp.losses.map((l, i) => (
+            <Text key={i} style={st.cmpRow} numberOfLines={2}>
+              <Text style={{ color: C.hard }}>+{l.delta.toFixed(1)}s </Text>{l.label}{l.why ? ` · ${l.why}` : ''}
+            </Text>
+          ))}
+        </View>
+      )}
       <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
         {track && <Btn small title="Run it back" icon="restart" style={{ flex: 1 }} onPress={() => { ses.dismissArrival(); ses.previewTrack(track); }} />}
         <Btn small kind="ghost" title="Done" onPress={ses.dismissArrival} />
@@ -568,6 +671,15 @@ const st = StyleSheet.create({
   },
   searchText: { flex: 1, fontFamily: F.display, fontSize: 20, color: C.text, letterSpacing: 1 },
   fastest: { fontFamily: F.displaySemi, fontSize: 11, letterSpacing: 2, color: C.accent },
+  mapBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: 'rgba(30,30,30,0.9)', borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
+  routine: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', backgroundColor: C.accent, borderRadius: R.pill, paddingHorizontal: 12, paddingVertical: 8 },
+  routineT: { fontFamily: F.display, fontSize: 14, letterSpacing: 1, color: C.onAccent },
+  delta: { fontFamily: F.display, fontSize: 20, paddingHorizontal: 12, paddingVertical: 2, borderRadius: R.sm, overflow: 'hidden' },
+  mode: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, borderWidth: 1, borderColor: C.border, borderRadius: R.sm, paddingVertical: 7 },
+  modeT: { fontFamily: F.displaySemi, fontSize: 11, letterSpacing: 0.8, color: C.text },
+  cmpHead: { fontFamily: F.display, fontSize: 16, letterSpacing: 1 },
+  cmpRow: { fontFamily: F.bodyMed, fontSize: 13, color: C.text80 },
+  sector: { fontFamily: F.display, fontSize: 14, paddingHorizontal: 8, paddingVertical: 3, borderRadius: R.sm, overflow: 'hidden' },
   quickPin: {
     flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(30,30,30,0.9)', borderRadius: R.pill,
     borderWidth: 1, borderColor: C.border, paddingHorizontal: 10, paddingVertical: 6,

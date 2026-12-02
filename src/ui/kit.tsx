@@ -95,7 +95,7 @@ export function Btn({ title, onPress, kind = 'accent', icon, style, disabled, sm
       ]}
     >
       {icon && <Icon name={icon} size={small ? 16 : 20} color={fg} />}
-      <Text style={[s.btnText, small && { fontSize: 15 }, { color: fg }]}>{title.toUpperCase()}</Text>
+      {title ? <Text style={[s.btnText, small && { fontSize: 15 }, { color: fg }]}>{title.toUpperCase()}</Text> : null}
     </Pressable>
   );
 }

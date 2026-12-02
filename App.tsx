@@ -6,23 +6,25 @@ import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import DriveScreen from './src/screens/DriveScreen';
-import GarageScreen from './src/screens/GarageScreen';
+import CrewScreen from './src/screens/CrewScreen';
+import LoginScreen from './src/screens/LoginScreen';
+import MeScreen from './src/screens/MeScreen';
 import PinsScreen from './src/screens/PinsScreen';
-import SettingsScreen from './src/screens/SettingsScreen';
 import TracksScreen from './src/screens/TracksScreen';
+import { AuthProvider, useAuth } from './src/state/auth';
 import { SessionProvider, useSession } from './src/state/session';
 import { StoreProvider, useStore } from './src/state/store';
 import { C, F, R } from './src/theme';
 import Glass from './src/ui/Glass';
 import { Icon, IconName } from './src/ui/kit';
 
-type Tab = 'drive' | 'tracks' | 'pins' | 'garage' | 'settings';
+type Tab = 'drive' | 'tracks' | 'pins' | 'crew' | 'me';
 const TABS: { k: Tab; label: string; icon: IconName }[] = [
   { k: 'drive', label: 'Drive', icon: 'steering' },
   { k: 'tracks', label: 'Tracks', icon: 'flag-checkered' },
   { k: 'pins', label: 'Pins', icon: 'map-marker-star' },
-  { k: 'garage', label: 'Garage', icon: 'garage' },
-  { k: 'settings', label: 'Setup', icon: 'tune-variant' },
+  { k: 'crew', label: 'Crew', icon: 'account-group' },
+  { k: 'me', label: 'Me', icon: 'account-circle' },
 ];
 
 export default function App() {
@@ -33,7 +35,9 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StoreProvider>
-        <Gate />
+        <AuthProvider>
+          <Gate />
+        </AuthProvider>
       </StoreProvider>
     </SafeAreaProvider>
   );
@@ -41,7 +45,9 @@ export default function App() {
 
 function Gate() {
   const { ready } = useStore();
-  if (!ready) return <View style={{ flex: 1, backgroundColor: C.bg }} />;
+  const auth = useAuth();
+  if (!ready || !auth.ready) return <View style={{ flex: 1, backgroundColor: C.bg }} />;
+  if (auth.online && !auth.session && !auth.skipped) return <><StatusBar style="light" /><LoginScreen /></>;
   return (
     <SessionProvider>
       <StatusBar style="light" />
@@ -62,10 +68,10 @@ function Shell() {
       <DriveScreen onOpenTab={(t) => setTab(t as Tab)} />
       {tab !== 'drive' && (
         <View style={StyleSheet.absoluteFill}>
-          {tab === 'tracks' && <TracksScreen goDrive={goDrive} goSetup={() => setTab('settings')} />}
+          {tab === 'tracks' && <TracksScreen goDrive={goDrive} goSetup={() => setTab('crew')} />}
           {tab === 'pins' && <PinsScreen goDrive={goDrive} />}
-          {tab === 'garage' && <GarageScreen />}
-          {tab === 'settings' && <SettingsScreen />}
+          {tab === 'crew' && <CrewScreen goDrive={goDrive} />}
+          {tab === 'me' && <MeScreen goDrive={goDrive} />}
         </View>
       )}
       {!(busyMap && tab === 'drive') && (
