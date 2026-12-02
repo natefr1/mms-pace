@@ -1,4 +1,4 @@
-import { Camera, CameraRef, GeoJSONSource, Layer, Map, UserLocation } from '@maplibre/maplibre-react-native';
+import { Camera, CameraRef, GeoJSONSource, Layer, Map, MapRef, UserLocation } from '@maplibre/maplibre-react-native';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,6 +17,8 @@ import { Body, Btn, CalloutPill, Chip, H, Icon, IconName, Label, Stat, Wordmark 
 import ClipCam from '../ui/ClipCam';
 import { mapStyle } from '../ui/mapStyle';
 import CruiseSheet from './CruiseSheet';
+import PlaceCard, { PlaceRef } from './PlaceCard';
+import { fuelState } from '../lib/fuel';
 import BackroadsSheet from './BackroadsSheet';
 import SearchSheet, { SearchMode } from './SearchSheet';
 
@@ -37,6 +39,9 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
   const { settings } = store;
   const ses = useSession();
   const cam = useRef<CameraRef>(null);
+  const mapRef = useRef<MapRef>(null);
+  const [place, setPlace] = useState<PlaceRef | null>(null);
+  const [threeD, setThreeD] = useState(true);
   const [search, setSearch] = useState<SearchMode | null>(null);
   const [backroads, setBackroads] = useState(false);
   const [cruise, setCruise] = useState(false);
@@ -80,6 +85,13 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
   }, [ses.builder]);
 
   const startCenter = (ses.fix?.at ?? [-95.3698, 29.7604]) as [number, number];
+  const altGeo = useMemo<GeoJSON.FeatureCollection>(() => ({
+    type: 'FeatureCollection',
+    features: ses.mode === 'preview'
+      ? ses.options.map((o, i) => ({ i, o })).filter(({ i }) => i !== ses.optionIndex)
+        .map(({ o, i }) => ({ type: 'Feature', properties: { i }, geometry: { type: 'LineString', coordinates: o.coords } }))
+      : [],
+  }), [ses.options, ses.optionIndex, ses.mode]);
 
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
@@ -90,7 +102,19 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
         compass={false}
         attribution={false}
         tintColor={C.accent}
-        onPress={(e) => { if (building) ses.builderTap(e.nativeEvent.lngLat as LngLat); }}
+        ref={mapRef}
+        onPress={async (e) => {
+          if (building) { ses.builderTap(e.nativeEvent.lngLat as LngLat); return; }
+          if (driving) return;
+          // tap a business on the map → its card
+          const pt = e.nativeEvent.point as any;
+          const feats = await mapRef.current?.queryRenderedFeatures([pt[0] ?? pt.x, pt[1] ?? pt.y] as any, { layers: ['poi-dot', 'poi-label'] }).catch(() => []);
+          const f = feats?.[0];
+          if (f?.properties?.name) {
+            const g: any = f.geometry;
+            setPlace({ title: f.properties.name, at: (g?.coordinates ?? e.nativeEvent.lngLat) as LngLat, category: String(f.properties.subclass ?? f.properties.class ?? '').replace(/_/g, ' ') });
+          }
+        }}
         onRegionWillChange={(e) => { if (e.nativeEvent.userInteraction) setFollow(false); }}
       >
         <Camera
@@ -98,7 +122,7 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
           initialViewState={{ center: startCenter, zoom: 13 }}
           trackUserLocation={follow && ses.mode !== 'preview' ? (driving ? 'course' : 'default') : undefined}
           zoom={driving && follow ? 16.2 : undefined}
-          pitch={driving && follow ? 55 : undefined}
+          pitch={driving && follow ? 55 : follow && ses.mode === 'idle' ? (threeD ? 50 : 0) : undefined}
         />
         <GeoJSONSource id="heat" data={heat}>
           <Layer id="heat-layer" type="heatmap" maxzoom={17}
@@ -119,6 +143,10 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
         </GeoJSONSource>
         <GeoJSONSource id="rec" data={recGeo}>
           <Layer id="rec-line" type="line" paint={{ 'line-color': C.hard, 'line-width': 3, 'line-opacity': 0.8, 'line-dasharray': [1, 1.5] }} />
+        </GeoJSONSource>
+        <GeoJSONSource id="alts" data={altGeo}>
+          <Layer id="alt-line" type="line" layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+            paint={{ 'line-color': '#8A8F8E', 'line-width': 5, 'line-opacity': 0.75 }} />
         </GeoJSONSource>
         <GeoJSONSource id="plan" data={ses.plan?.geo ?? EMPTY}>
           <Layer id="route-glow" type="line" filter={['==', ['get', 'kind'], 'route']}
@@ -158,6 +186,9 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
               <Wordmark size={20} />
               <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
                 {ses.recording && <Chip icon="record-circle" color={C.hard} text={`REC ${fmtDist(ses.tripMeters, imp)}`} />}
+                <Pressable onPress={() => { setThreeD(!threeD); setFollow(true); }} style={[st.mapBtn, threeD && { backgroundColor: C.accent }]}>
+                  <Text style={{ fontFamily: F.display, fontSize: 13, color: threeD ? C.onAccent : C.accent }}>3D</Text>
+                </Pressable>
                 <Pressable onPress={() => store.set('showHeat', !store.showHeat)} style={[st.mapBtn, store.showHeat && { backgroundColor: C.accent }]}>
                   <Icon name="fire" size={18} color={store.showHeat ? C.onAccent : C.accent} />
                 </Pressable>
@@ -234,7 +265,8 @@ export default function DriveScreen({ onOpenTab }: { onOpenTab: (t: string) => v
         {building && <BuilderBar onSaved={() => onOpenTab('tracks')} />}
       </View>
 
-      {search && <SearchSheet mode={search} onClose={() => setSearch(null)} />}
+      {search && <SearchSheet mode={search} onClose={() => setSearch(null)} onOpenPlace={setPlace} />}
+      {place && <PlaceCard place={place} onClose={() => setPlace(null)} />}
       {backroads && <BackroadsSheet onClose={() => setBackroads(false)} />}
       {cruise && <CruiseSheet onClose={() => setCruise(false)} />}
     </View>
@@ -282,10 +314,13 @@ function IdleStats() {
   const imp = settings.imperial;
   const v = ses.fix?.speed ?? 0;
   const dayM = day.date === today() ? day.meters : 0;
+  const store = useStore();
+  const fuel = store.activeCar ? fuelState(store.activeCar, store.fuelFrac, store.gas) : null;
   return (
     <Glass style={st.idleStats} tint={GLASS_TINT}>
       <MiniStat v={String(fmtSpeed(v, imp))} u={speedUnit(imp)} />
       <MiniStat v={String(fmtPace(v))} u="M/MIN PACE" />
+      {fuel && <MiniStat v={fmtDist(fuel.rangeM, imp).split(' ')[0]} u={`${fmtDist(fuel.rangeM, imp).split(' ')[1]} RANGE`} color={fuel.pct <= 15 ? C.hard : C.accent} />}
       <MiniStat v={fmtDist(dayM, imp).split(' ')[0]} u={`${fmtDist(dayM, imp).split(' ')[1]} TODAY`} />
     </Glass>
   );
@@ -314,6 +349,8 @@ function Hud({ clip, onClip }: { clip: boolean; onClip: () => void }) {
   const dayM = day.date === today() ? day.meters : 0;
   const live = ses.eta?.live;
   const late = (ses.eta?.delay ?? 0) > 60;
+  const store = useStore();
+  const fuel = store.activeCar ? fuelState(store.activeCar, store.fuelFrac, store.gas) : null;
   return (
     <Glass style={st.hud} tint={GLASS_TINT}>
       <View style={{ alignItems: 'center', minWidth: 78 }}>
@@ -335,6 +372,7 @@ function Hud({ clip, onClip }: { clip: boolean; onClip: () => void }) {
         )}
         <Cell v={String(fmtPace(v))} u="M/MIN PACE" />
         <Cell v={fmtDist(dayM, imp)} u="TODAY" />
+        {fuel && <Cell v={fmtDist(fuel.rangeM, imp)} u={`RANGE · ${fuel.pct}%`} color={fuel.pct <= 15 ? C.hard : C.text} />}
       </View>
       <View style={{ gap: 8 }}>
         <Pressable onPress={onClip} style={[st.roundBtn, clip && { backgroundColor: C.accent }]}><Icon name="video" size={20} color={clip ? C.onAccent : C.text} /></Pressable>
@@ -347,7 +385,7 @@ function Hud({ clip, onClip }: { clip: boolean; onClip: () => void }) {
 
 function Cell({ v, u, color = C.text }: { v: string; u: string; color?: string }) {
   return (
-    <View style={{ width: '50%', paddingVertical: 3 }}>
+    <View style={{ width: '33.3%', paddingVertical: 3 }}>
       <Text style={{ fontFamily: F.display, fontSize: 20, color }} numberOfLines={1}>{v}</Text>
       <Text style={st.miniU} numberOfLines={1}>{u}</Text>
     </View>
@@ -425,6 +463,36 @@ function PreviewSheet({ onAddStop }: { onAddStop: () => void }) {
                 style={[st.mode, on && { backgroundColor: C.accent, borderColor: C.accent }]}>
                 <Icon name={m.icon as any} size={14} color={on ? C.onAccent : C.accent} />
                 <Text style={[st.modeT, on && { color: C.onAccent }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{m.label.toUpperCase()}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+      {p.kind === 'route' && !p.trackId && (
+        <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
+          <Pressable onPress={() => { store.setSetting('avoidTolls', !store.settings.avoidTolls); setTimeout(() => ses.routeTrip(ses.stops), 50); }}
+            style={[st.toggle, store.settings.avoidTolls && { backgroundColor: C.accent, borderColor: C.accent }]}>
+            <Icon name="cash-remove" size={14} color={store.settings.avoidTolls ? C.onAccent : C.accent} />
+            <Text style={[st.modeT, store.settings.avoidTolls && { color: C.onAccent }]}>NO TOLLS</Text>
+          </Pressable>
+          <Pressable onPress={() => { store.setSetting('avoidHighways', !store.settings.avoidHighways); setTimeout(() => ses.routeTrip(ses.stops), 50); }}
+            style={[st.toggle, store.settings.avoidHighways && { backgroundColor: C.accent, borderColor: C.accent }]}>
+            <Icon name="highway" size={14} color={store.settings.avoidHighways ? C.onAccent : C.accent} />
+            <Text style={[st.modeT, store.settings.avoidHighways && { color: C.onAccent }]}>NO HIGHWAYS</Text>
+          </Pressable>
+        </View>
+      )}
+      {ses.options.length > 1 && (
+        <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+          {ses.options.map((o, i) => {
+            const on = i === ses.optionIndex;
+            const best = Math.min(...ses.options.map((x) => x.seconds));
+            const extra = Math.round((o.seconds - best) / 60);
+            return (
+              <Pressable key={i} onPress={() => ses.chooseOption(i)} style={[st.option, on && { borderColor: C.accent, backgroundColor: C.accentDim }]}>
+                <Text style={[st.optionT, on && { color: C.accent }]}>{fmtDur(o.seconds)}</Text>
+                <Text style={st.optionS} numberOfLines={1}>{fmtDist(o.meters, imp)}{o.hasToll ? ' · TOLL' : ''}</Text>
+                <Text style={st.optionS} numberOfLines={1}>{i === 0 ? 'BEST' : extra > 0 ? `+${extra} MIN` : 'SIMILAR'}</Text>
               </Pressable>
             );
           })}
@@ -682,6 +750,10 @@ const st = StyleSheet.create({
   routine: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', backgroundColor: C.accent, borderRadius: R.pill, paddingHorizontal: 12, paddingVertical: 8 },
   routineT: { fontFamily: F.display, fontSize: 14, letterSpacing: 1, color: C.onAccent },
   delta: { fontFamily: F.display, fontSize: 20, paddingHorizontal: 12, paddingVertical: 2, borderRadius: R.sm, overflow: 'hidden' },
+  toggle: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: C.border, borderRadius: R.pill, paddingVertical: 6, paddingHorizontal: 10 },
+  option: { flex: 1, borderWidth: 1, borderColor: C.border, borderRadius: R.sm, paddingVertical: 7, paddingHorizontal: 8, gap: 1 },
+  optionT: { fontFamily: F.display, fontSize: 17, color: C.text },
+  optionS: { fontFamily: F.displaySemi, fontSize: 10, letterSpacing: 1, color: C.text60 },
   mode: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, borderWidth: 1, borderColor: C.border, borderRadius: R.sm, paddingVertical: 7, paddingHorizontal: 4, overflow: 'hidden' },
   modeT: { fontFamily: F.displaySemi, fontSize: 11, letterSpacing: 0.8, color: C.text },
   cmpHead: { fontFamily: F.display, fontSize: 16, letterSpacing: 1 },

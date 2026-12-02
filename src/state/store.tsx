@@ -18,6 +18,8 @@ export type Settings = {
   minSev: number; // call corners up to this severity (6 = everything)
   sensitivity: 'low' | 'normal' | 'high'; // how gentle a bend still gets called
   avoidHighways: boolean;
+  avoidTolls: boolean;
+  googleKey: string; // optional: business photos, ratings + reviews (Google Places)
   routingServer: string;
   spiritedMult: number; // mpg multiplier when driving hard
   trackMult: number; // mpg multiplier on track
@@ -139,6 +141,8 @@ export const DEFAULT_SETTINGS: Settings = {
   minSev: 6,
   sensitivity: 'normal',
   avoidHighways: false,
+  avoidTolls: false,
+  googleKey: '',
   routingServer: DEFAULT_VALHALLA,
   spiritedMult: 0.75,
   trackMult: 0.5,

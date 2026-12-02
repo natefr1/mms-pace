@@ -45,7 +45,7 @@ export const mapStyle: StyleSpecification = {
       paint: { 'fill-color': '#16292A' },
     },
     {
-      id: 'building', type: 'fill', source: 'omt', 'source-layer': 'building', minzoom: 14,
+      id: 'building-flat', type: 'fill', source: 'omt', 'source-layer': 'building', minzoom: 13, maxzoom: 14.5,
       paint: { 'fill-color': '#2C2C2C', 'fill-outline-color': '#343434' },
     },
     roads(['service', 'track'], ROAD.service, 1, 'road-service'),
@@ -59,6 +59,40 @@ export const mapStyle: StyleSpecification = {
       id: 'raceway', type: 'line', source: 'omt', 'source-layer': 'transportation',
       filter: ['==', ['get', 'class'], 'raceway'],
       paint: { 'line-color': '#34D3C6', 'line-width': roadWidth(2), 'line-opacity': 0.6 },
+    } as any,
+    {
+      // 3D buildings fade in as you zoom; tilt the map to see them stand up
+      id: 'building-3d', type: 'fill-extrusion', source: 'omt', 'source-layer': 'building', minzoom: 14,
+      paint: {
+        'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8], 0, '#2A2A2A', 40, '#353535', 150, '#40403E'],
+        'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 14, 0, 15.2, ['coalesce', ['get', 'render_height'], 8]],
+        'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+        'fill-extrusion-opacity': 0.88,
+      },
+    } as any,
+    {
+      id: 'poi-dot', type: 'circle', source: 'omt', 'source-layer': 'poi', minzoom: 15,
+      filter: ['has', 'name'],
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 15, 3.5, 18, 6],
+        'circle-color': ['match', ['get', 'class'],
+          ['restaurant', 'fast_food', 'cafe', 'bar', 'beer', 'ice_cream', 'bakery'], '#E0A43A',
+          ['fuel', 'car'], '#34D3C6',
+          ['shop', 'grocery', 'clothing_store', 'alcohol_shop'], '#B58BE0',
+          ['hospital', 'doctor', 'pharmacy'], '#E5484D',
+          ['park', 'garden', 'campsite'], '#5FB36B',
+          '#9A9A9A'],
+        'circle-stroke-color': '#111', 'circle-stroke-width': 1,
+      },
+    } as any,
+    {
+      id: 'poi-label', type: 'symbol', source: 'omt', 'source-layer': 'poi', minzoom: 16,
+      filter: ['has', 'name'],
+      layout: {
+        'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 11,
+        'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-max-width': 8, 'text-optional': true,
+      },
+      paint: { 'text-color': 'rgba(255,255,255,0.75)', 'text-halo-color': '#1d1d1d', 'text-halo-width': 1.3 },
     } as any,
     {
       id: 'road-label', type: 'symbol', source: 'omt', 'source-layer': 'transportation_name', minzoom: 13,

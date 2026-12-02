@@ -12,12 +12,16 @@ export const ROUTE_MODES: { k: RouteMode; label: string; icon: string }[] = [
   { k: 'hills', label: 'Hills', icon: 'chart-areaspline' },
 ];
 
-export type Planned = RouteResult & { note?: string; via?: string; kinds?: ('break' | 'through')[]; points: LngLat[] };
+export type Planned = Omit<RouteResult, 'alternatives'> & {
+  note?: string; via?: string; kinds?: ('break' | 'through')[]; points: LngLat[]; alternatives?: Planned[];
+};
 
-const opts = (s: Settings, avoid = s.avoidHighways) => ({ server: s.routingServer, imperial: s.imperial, avoidHighways: avoid });
+const opts = (s: Settings, avoid = s.avoidHighways, alternates = 0) =>
+  ({ server: s.routingServer, imperial: s.imperial, avoidHighways: avoid, avoidTolls: !!s.avoidTolls, alternates });
 
-async function plain(points: LngLat[], s: Settings, avoid?: boolean): Promise<Planned> {
-  return { ...(await fastestRoute(points, opts(s, avoid))), points };
+async function plain(points: LngLat[], s: Settings, avoid?: boolean, alternates = 0): Promise<Planned> {
+  const { alternatives, ...r } = await fastestRoute(points, opts(s, avoid ?? s.avoidHighways, alternates));
+  return { ...r, points, alternatives: (alternatives ?? []).map(({ alternatives: _x, ...a }) => ({ ...a, points })) };
 }
 
 /** Insert a backroad (start → end) as pass-through points before the final destination. */
@@ -27,7 +31,8 @@ async function viaRoad(points: LngLat[], road: Backroad, s: Settings, avoid = tr
   const [a, b] = dist(prev, road.start) <= dist(prev, road.end) ? [road.start, road.end] : [road.end, road.start];
   const pts = [...before, a, b, last];
   const kinds = pts.map((_, i) => (i >= before.length && i < pts.length - 1 ? 'through' : 'break')) as ('break' | 'through')[];
-  return { ...(await fastestRoute(pts, opts(s, avoid), false, kinds)), points: pts, kinds, via: road.name };
+  const { alternatives: _a, ...r } = await fastestRoute(pts, opts(s, avoid), false, kinds);
+  return { ...r, points: pts, kinds, via: road.name };
 }
 
 const detourOk = (from: LngLat, to: LngLat, r: Backroad, factor: number) => {
@@ -44,14 +49,14 @@ export async function planRoute(from: LngLat, stops: Stop[], mode: RouteMode, s:
     if (!s.tomtomKey) {
       const h = new Date().getHours();
       const rush = (h >= 7 && h < 10) || (h >= 16 && h < 19);
-      const r = await plain(points, s, rush || s.avoidHighways);
+      const r = await plain(points, s, rush || s.avoidHighways, 2);
       return { ...r, note: rush ? 'Rush hour: skipped highways. Add a TomTom key for real traffic.' : 'Add a TomTom key in Setup for live traffic.' };
     }
-    const r = await tomtomRoute(points, s.tomtomKey);
-    return { ...r, points, note: r.delay > 60 ? `${Math.round(r.delay / 60)} min of traffic on the best option` : 'Clear roads on this route' };
+    const { alternatives, ...r } = await tomtomRoute(points, s.tomtomKey, !!s.avoidTolls);
+    return { ...r, points, alternatives: (alternatives ?? []).map(({ alternatives: _x, ...a }) => ({ ...a, points })), note: r.delay > 60 ? `${Math.round(r.delay / 60)} min of traffic on the best option` : 'Clear roads on this route' };
   }
 
-  if (mode === 'fastest' || dist(from, to) < 1500) return plain(points, s);
+  if (mode === 'fastest' || dist(from, to) < 1500) return plain(points, s, undefined, 2);
 
   // scenic / hills: find a good road roughly between here and there and route through it
   const mid: LngLat = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
@@ -76,7 +81,11 @@ export async function planRoute(from: LngLat, stops: Stop[], mode: RouteMode, s:
   }
   const r = await viaRoad(points, pick, s).catch(() => base);
   if (r.seconds > base.seconds * 1.5) return { ...base, note: 'Scenic detour was too long, took the backroads.' };
-  return { ...r, note: `Via ${pick.name} · ${pick.why}` };
+  const others = candidates.slice(1, 3);
+  const extra = (await Promise.all(others.map((c) => viaRoad(points, c, s).catch(() => null))))
+    .filter((x): x is Planned => !!x && x.seconds < base.seconds * 1.6)
+    .map((x) => ({ ...x, note: `Via ${x.via}` }));
+  return { ...r, note: `Via ${pick.name} · ${pick.why}`, alternatives: [...extra, { ...base, note: 'Backroads, no detour' }] };
 }
 
 /**
@@ -120,7 +129,9 @@ export async function planCruise(from: LngLat, minutes: number, stop: Stop | nul
     pts.push(from);
     const kinds = pts.map((_, i) => (i === 0 || i === pts.length - 1 ? 'break' : 'through')) as ('break' | 'through')[];
     const r = await fastestRoute(pts, opts(s, true), false, kinds).catch(() => null);
-    return r ? { ...r, points: pts, kinds, via: combo.map((c) => c.name).join(' + '), title: `${minutes} min cruise` } : null;
+    if (!r) return null;
+    const { alternatives: _a, ...rest } = r;
+    return { ...rest, points: pts, kinds, via: combo.map((c) => c.name).join(' + '), title: `${minutes} min cruise` };
   }));
   for (const cand of results) {
     if (cand && (!best || Math.abs(cand.seconds - target) < Math.abs(best.seconds - target))) best = cand;

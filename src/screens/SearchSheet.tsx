@@ -8,13 +8,14 @@ import { useSession } from '../state/session';
 import { Stop, useStore } from '../state/store';
 import { C, F, R } from '../theme';
 import { Body, H, Icon, IconTile, Label } from '../ui/kit';
+import type { PlaceRef } from './PlaceCard';
 
 export type SearchMode = 'go' | 'stop' | 'pick';
 export type Picked = Stop & { address?: string };
 
 /** go = route there · stop = add as a stop · pick = just return a place (for pins) */
-export default function SearchSheet({ mode = 'go', onClose, onPick, title }: {
-  mode?: SearchMode; onClose: () => void; onPick?: (s: Picked) => void; title?: string;
+export default function SearchSheet({ mode = 'go', onClose, onPick, title, onOpenPlace }: {
+  mode?: SearchMode; onClose: () => void; onPick?: (s: Picked) => void; title?: string; onOpenPlace?: (p: PlaceRef) => void;
 }) {
   const insets = useSafeAreaInsets();
   const ses = useSession();
@@ -101,23 +102,36 @@ export default function SearchSheet({ mode = 'go', onClose, onPick, title }: {
           q.length >= 2 && !loading ? <Body dim style={{ marginTop: 8 }}>Nothing close by matched. Try the street name.</Body> : undefined
         }
         renderItem={({ item }) => (
-          <Row icon="map-marker" title={item.title} sub={item.subtitle}
+          <Row icon={item.icon} title={item.title}
+            tag={item.kind === 'business' ? item.category : item.category}
+            business={item.kind === 'business'}
+            sub={item.subtitle}
             right={item.meters != null ? fmtDist(item.meters, settings.imperial) : undefined}
-            onPress={() => choose({ title: item.title, at: item.at, address: item.subtitle })} />
+            onPress={() => {
+              if (item.kind === 'business' && mode === 'go' && onOpenPlace) {
+                onClose();
+                onOpenPlace({ title: item.title, at: item.at, category: item.category, icon: item.icon, osm: item.osm });
+              } else choose({ title: item.title, at: item.at, address: item.subtitle });
+            }} />
         )}
       />
     </View>
   );
 }
 
-function Row({ icon, title, sub, right, onPress, accent }: {
-  icon: string; title: string; sub?: string; right?: string; onPress: () => void; accent?: boolean;
+function Row({ icon, title, sub, right, onPress, accent, tag, business }: {
+  icon: string; title: string; sub?: string; right?: string; onPress: () => void; accent?: boolean; tag?: string; business?: boolean;
 }) {
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [st.row, accent && { borderColor: C.accent }, pressed && { backgroundColor: C.surfaceHi }]}>
-      <IconTile name={icon as any} size={36} />
+      {business ? (
+        <View style={st.bizIcon}><Icon name={icon as any} size={19} color={C.onAccent} /></View>
+      ) : (
+        <IconTile name={icon as any} size={36} />
+      )}
       <View style={{ flex: 1 }}>
         <Text style={st.title} numberOfLines={1}>{title.toUpperCase()}</Text>
+        {!!tag && <Text style={[st.tag, business && { color: C.accent }]} numberOfLines={1}>{tag.toUpperCase()}</Text>}
         {!!sub && <Body dim style={{ fontSize: 13 }}>{sub}</Body>}
       </View>
       {right && <Text style={st.d}>{right}</Text>}
@@ -139,4 +153,6 @@ const st = StyleSheet.create({
   },
   title: { fontFamily: F.display, fontSize: 17, color: C.text },
   d: { fontFamily: F.displaySemi, fontSize: 13, letterSpacing: 1, color: C.accent },
+  tag: { fontFamily: F.displaySemi, fontSize: 11, letterSpacing: 1.4, color: C.text60 },
+  bizIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.accent, alignItems: 'center', justifyContent: 'center' },
 });

@@ -4,7 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { fmtDist, fmtDur, fmtSpeed, speedUnit } from '../lib/format';
-import { M_PER_MI } from '../lib/geo';
+import { fuelState, parseReceipt, realMpg } from '../lib/fuel';
 import { coverageStats, forgetMemory } from '../lib/memory';
 import { useAuth } from '../state/auth';
 import { useSession } from '../state/session';
@@ -17,9 +17,9 @@ import SettingsScreen from './SettingsScreen';
 
 type Sub = 'stats' | 'log' | 'gas' | 'clips' | 'garage' | 'setup';
 const SUBS: { k: Sub; label: string; icon: string }[] = [
+  { k: 'gas', label: 'Fuel', icon: 'gas-station' },
   { k: 'stats', label: 'Stats', icon: 'chart-box' },
   { k: 'log', label: 'Log', icon: 'notebook' },
-  { k: 'gas', label: 'Gas', icon: 'gas-station' },
   { k: 'clips', label: 'Clips', icon: 'video' },
   { k: 'garage', label: 'Garage', icon: 'garage' },
   { k: 'setup', label: 'Setup', icon: 'tune-variant' },
@@ -27,7 +27,7 @@ const SUBS: { k: Sub; label: string; icon: string }[] = [
 
 export default function MeScreen({ goDrive }: { goDrive: () => void }) {
   const insets = useSafeAreaInsets();
-  const [sub, setSub] = useState<Sub>('stats');
+  const [sub, setSub] = useState<Sub>('gas');
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       <View style={{ paddingTop: insets.top + 8, borderBottomWidth: 1, borderColor: C.border }}>
@@ -155,14 +155,43 @@ function Log({ goDrive }: { goDrive: () => void }) {
 
 /* ---------------- gas ---------------- */
 
-/** MPG between full fill-ups using the app's own odometer. */
-function avgMpg(gas: GasEntry[]) {
-  const fulls = gas.filter((g) => g.full).sort((a, b) => a.at - b.at);
-  if (fulls.length < 2) return null;
-  const first = fulls[0], last = fulls[fulls.length - 1];
-  const gallons = gas.filter((g) => g.at > first.at && g.at <= last.at).reduce((a, g) => a + g.gallons, 0);
-  const miles = (last.odo - first.odo) / M_PER_MI;
-  return gallons > 0 && miles > 0 ? miles / gallons : null;
+const avgMpg = (gas: GasEntry[]) => realMpg(gas);
+
+/** Tesla-style fuel meter: range, %, gallons, cost to fill. Tap the bar to correct it. */
+function FuelMeter() {
+  const store = useStore();
+  const car = store.activeCar;
+  const imp = store.settings.imperial;
+  const [w, setW] = React.useState(1);
+  if (!car) return <Card><Body dim>Add your car in Garage to get a live fuel meter.</Body></Card>;
+  const f = fuelState(car, store.fuelFrac, store.gas);
+  const color = f.pct <= 15 ? C.hard : f.pct <= 30 ? C.medium : C.accent;
+  return (
+    <Card style={{ gap: 10 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
+        <Text style={{ fontFamily: F.display, fontSize: 56, lineHeight: 58, color }}>{fmtDist(f.rangeM, imp).split(' ')[0]}</Text>
+        <Text style={[st.small, { marginBottom: 10 }]}>{fmtDist(f.rangeM, imp).split(' ')[1]} LEFT</Text>
+        <View style={{ flex: 1 }} />
+        <Text style={{ fontFamily: F.display, fontSize: 28, color: C.text, marginBottom: 4 }}>{f.pct}%</Text>
+      </View>
+      <Pressable
+        onLayout={(e) => setW(e.nativeEvent.layout.width)}
+        onPress={(e) => store.set('fuelFrac', Math.max(0, Math.min(1, e.nativeEvent.locationX / w)))}
+        style={st.meter}
+      >
+        <View style={{ width: `${f.pct}%`, height: '100%', backgroundColor: color, borderRadius: 6 }} />
+        {[0.25, 0.5, 0.75].map((x) => <View key={x} style={[st.tick, { left: `${x * 100}%` }]} />)}
+      </Pressable>
+      <View style={{ flexDirection: 'row', gap: 18 }}>
+        <Stat value={f.gallonsLeft.toFixed(1)} unit="GAL" label="In tank" />
+        <Stat value={f.mpg.toFixed(1)} label={f.learned ? 'Your real MPG' : 'Rated MPG'} />
+        <Stat value={f.fillCost != null ? `$${f.fillCost.toFixed(0)}` : '—'} label={f.pricePerGal ? `Fill ${f.fillGallons.toFixed(1)} gal @ $${f.pricePerGal.toFixed(2)}` : 'Fill-up cost'} color={C.accent} />
+      </View>
+      <Body dim style={{ fontSize: 11 }}>
+        Burns down as you drive, based on speed{f.learned ? ' and your real MPG from fill-ups' : ''}. Logging a fill-up refills it. Tap the bar to correct it.
+      </Body>
+    </Card>
+  );
 }
 
 function Gas() {
@@ -172,24 +201,41 @@ function Gas() {
   const [station, setStation] = useState('');
   const [full, setFull] = useState(true);
   const [photo, setPhoto] = useState<string | undefined>();
+  const [scan, setScan] = useState<string | null>(null);
+
+  const readReceipt = async (uri: string) => {
+    setScan('Reading receipt…');
+    try {
+      const TextRecognition = (await import('@react-native-ml-kit/text-recognition')).default;
+      const res = await TextRecognition.recognize(uri);
+      const r = parseReceipt(res.text);
+      if (r.gallons) setGal(String(r.gallons));
+      if (r.pricePerGal) setPpg(String(r.pricePerGal));
+      setScan(r.gallons || r.pricePerGal ? `Found ${r.gallons ?? '?'} gal @ $${r.pricePerGal ?? '?'} — check it below` : "Couldn't read gallons/price — type them in");
+    } catch {
+      setScan("Couldn't read that receipt — type it in");
+    }
+  };
 
   const snap = async () => {
     const p = await ImagePicker.requestCameraPermissionsAsync();
     if (!p.granted) return;
-    const r = await ImagePicker.launchCameraAsync({ quality: 0.5 });
-    if (!r.canceled) setPhoto(r.assets[0].uri);
+    const r = await ImagePicker.launchCameraAsync({ quality: 0.7 });
+    if (!r.canceled) { setPhoto(r.assets[0].uri); readReceipt(r.assets[0].uri); }
   };
 
   const add = () => {
     const g = parseFloat(gal), p = parseFloat(ppg);
     if (!(g > 0) || !(p > 0)) { Alert.alert('Add gallons and price per gallon'); return; }
+    const car = store.activeCar;
     const e: GasEntry = {
       id: uid(), at: Date.now(), gallons: g, pricePerGal: p, total: g * p, station: station.trim() || undefined,
-      full, odo: store.life.meters, carId: store.activeCar?.id, receipt: photo,
+      full, odo: store.life.meters, carId: car?.id, receipt: photo,
     };
     store.set('gas', (xs) => [e, ...xs]);
     if (full) store.set('fuelFrac', 1);
-    setGal(''); setPpg(''); setStation(''); setPhoto(undefined);
+    else if (car) store.set('fuelFrac', (fr) => Math.min(1, fr + g / car.tankGal));
+    setGal(''); setPpg(''); setStation(''); setPhoto(undefined); setScan(null);
   };
 
   const mpg = avgMpg(store.gas);
@@ -197,14 +243,18 @@ function Gas() {
 
   return (
     <Screen>
-      <Label icon="gas-station">Gas log</Label>
-      <H a="Fill" b="ups" />
-      <View style={{ flexDirection: 'row', gap: 20, marginTop: 10 }}>
+      <Label icon="gas-station">Fuel</Label>
+      <H a="Tank" b="status" />
+      <View style={{ marginTop: 12 }}><FuelMeter /></View>
+      <View style={{ flexDirection: 'row', gap: 20, marginTop: 14 }}>
         <Stat value={`$${month.toFixed(0)}`} label="Last 30 days" color={C.accent} />
         <Stat value={mpg ? mpg.toFixed(1) : '—'} label="Real MPG" />
         <Stat value={String(store.gas.length)} label="Fill-ups" />
       </View>
       <Card style={{ marginTop: 12, gap: 10 }}>
+        <Text style={st.small}>LOG A FILL-UP</Text>
+        <Btn kind="bronze" icon="camera" title={photo ? 'Rescan receipt' : 'Scan receipt'} onPress={snap} />
+        {scan && <Text style={[st.small, { color: C.accent }]}>{scan.toUpperCase()}</Text>}
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <TextInput value={gal} onChangeText={setGal} placeholder="Gallons" keyboardType="decimal-pad" placeholderTextColor={C.text40} style={[st.input, { flex: 1 }]} />
           <TextInput value={ppg} onChangeText={setPpg} placeholder="$ / gal" keyboardType="decimal-pad" placeholderTextColor={C.text40} style={[st.input, { flex: 1 }]} />
@@ -215,12 +265,11 @@ function Gas() {
           <Switch value={full} onValueChange={setFull} trackColor={{ true: C.accent, false: C.surfaceHi }} thumbColor="#fff" />
         </View>
         <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-          <Btn small kind="bronze" icon="camera" title={photo ? 'Retake receipt' : 'Receipt photo'} onPress={snap} />
           {photo && <Image source={{ uri: photo }} style={{ width: 40, height: 40, borderRadius: 6 }} />}
+          {gal && ppg ? <Text style={st.small}>TOTAL ${(parseFloat(gal) * parseFloat(ppg) || 0).toFixed(2)}</Text> : null}
           <View style={{ flex: 1 }} />
           <Btn small title="Log it" icon="plus" onPress={add} />
         </View>
-        {gal && ppg ? <Text style={st.small}>TOTAL ${(parseFloat(gal) * parseFloat(ppg) || 0).toFixed(2)}</Text> : null}
       </Card>
       <View style={{ gap: 8, marginTop: 12 }}>
         {store.gas.map((g) => (
@@ -280,6 +329,8 @@ const st = StyleSheet.create({
   tab: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: C.border, borderRadius: R.pill, paddingHorizontal: 12, paddingVertical: 7 },
   tabT: { fontFamily: F.displaySemi, fontSize: 13, letterSpacing: 1.4, color: C.text },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 },
+  meter: { height: 26, borderRadius: 8, backgroundColor: C.surfaceHi, overflow: 'hidden', padding: 3 },
+  tick: { position: 'absolute', top: 4, bottom: 4, width: 1, backgroundColor: 'rgba(255,255,255,0.18)' },
   tile: { width: '48.6%', backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, borderRadius: R.md, padding: 12 },
   big: { fontFamily: F.display, fontSize: 20, color: C.text },
   small: { fontFamily: F.displaySemi, fontSize: 11, letterSpacing: 1.4, color: C.text60 },

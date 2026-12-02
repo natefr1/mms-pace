@@ -4,8 +4,9 @@ import * as Location from 'expo-location';
 import * as Speech from 'expo-speech';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { prefetchAround } from '../lib/backroads';
+import { burn } from '../lib/fuel';
 import { loadMemory, remember } from '../lib/memory';
-import { RouteMode, planCruise, planRoute } from '../lib/modes';
+import { Planned, RouteMode, planCruise, planRoute } from '../lib/modes';
 import { pushRun } from '../lib/social';
 import { supa } from '../lib/supa';
 import { Sample, Splits, buildSplits, compareTurns, liveDelta } from '../lib/timing';
@@ -88,6 +89,9 @@ type Session = {
   builderSave: (name: string) => Track | null;
   startCruise: (minutes: number, stop: Stop | null) => Promise<void>;
   routeNote: string | null;
+  options: { seconds: number; meters: number; hasToll?: boolean; note?: string; coords: LngLat[] }[];
+  optionIndex: number;
+  chooseOption: (i: number) => void;
   improving: string | null; // background upgrade (scenic/hills) in progress
   crumbs: () => LngLat[];
 };
@@ -152,6 +156,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [tripMeters, setTripMeters] = useState(0);
   const [routeNote, setRouteNote] = useState<string | null>(null);
   const [improving, setImproving] = useState<string | null>(null);
+  const [options, setOptions] = useState<Planned[]>([]);
+  const [optionIndex, setOptionIndex] = useState(0);
+  const showRef = useRef<((r: Planned) => void) | null>(null);
   const routeToken = useRef(0);
   useEffect(() => { loadMemory(); }, []);
 
@@ -178,6 +185,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     lastFix: null as Fix | null,
     lastOdo: null as { at: LngLat; t: number } | null,
     dayAdd: 0,
+    fuelUsed: 0,
     dayAddS: 0,
     tripStart: 0,
     tripMeters: 0,
@@ -263,7 +271,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setArrival(null);
     setImproving(null);
 
-    const show = (r: Awaited<ReturnType<typeof planRoute>>) => {
+    const show = (r: Planned) => {
       // label intermediate "arrive" maneuvers with the stop name
       let k = 0;
       for (const m of r.maneuvers) {
@@ -293,6 +301,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       const first = await planRoute(from, list, slow ? 'fastest' : mode, slow ? { ...S.current, avoidHighways: true } : S.current);
       if (token !== routeToken.current) return;
       setRouteNote(slow ? null : first.note ?? null);
+      const opts = [first, ...(first.alternatives ?? [])].slice(0, 3);
+      setOptions(opts);
+      setOptionIndex(0);
+      showRef.current = show;
       show(first);
       setBusy(null);
       if (slow) {
@@ -301,6 +313,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           .then((better) => {
             if (token !== routeToken.current || R.current.mode === 'nav') return;
             setRouteNote(better.note ?? null);
+            setOptions([better, ...(better.alternatives ?? [])].slice(0, 3));
+            setOptionIndex(0);
             show(better);
           })
           .catch(() => { if (token === routeToken.current) setRouteNote('Backroads route (scenic search timed out).'); })
@@ -397,6 +411,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const stopAll = useCallback(() => {
     routeToken.current++; // cancel any background route upgrade
     setImproving(null);
+    setOptions([]);
     R.current.mode = 'idle';
     setMode('idle');
     commitPlan(null);
@@ -458,6 +473,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         { id: uid(), title: a.title, stops: stopsNow, origin, at: Date.now(), meters: a.meters, seconds, top: r.tripTop, splits, mode: ST.current.routeMode },
         ...ts,
       ].slice(0, 200));
+      const car = ST.current.activeCar;
+      const used = r.fuelUsed;
+      r.fuelUsed = 0;
+      if (car && used > 0) ST.current.set('fuelFrac', (fr) => Math.max(0, fr - used / car.tankGal));
       ST.current.set('life', (l) => ({ ...l, trips: l.trips + 1, longest: Math.max(l.longest, a.meters) }));
     }
     const pending = r.pendingTrack;
@@ -533,6 +552,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (d < 150 && d / Math.max(dt, 0.5) < 90) {
         r.dayAdd += d;
         r.dayAddS += dt;
+        const car = ST.current.activeCar;
+        if (car) r.fuelUsed += burn(car, ST.current.gas, d, f.speed);
         if (r.mode === 'nav' || r.mode === 'roam') {
           r.tripMeters += d;
           r.tripTop = Math.max(r.tripTop, f.speed);
@@ -777,6 +798,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const from = R.current.lastFix?.at;
     if (!from) { setError('Waiting for GPS…'); return; }
     setBusy('PLANNING YOUR CRUISE');
+    setOptions([]);
     setError(null);
     try {
       const r = await planCruise(from, minutes, stop, S.current);
@@ -801,6 +823,15 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const value: Session = {
     fix, permission, mode, stops, plan, along, upcoming, nextManeuver, eta, busy, error,
     recording, recPts, timer, arrival, builder, tripMeters, routeNote, improving, startCruise,
+    options: options.map((o) => ({ seconds: o.seconds, meters: o.meters, hasToll: o.hasToll, note: o.note ?? o.via, coords: o.coords })),
+    optionIndex,
+    chooseOption: (i) => {
+      const o = options[i];
+      if (!o || !showRef.current) return;
+      setOptionIndex(i);
+      setRouteNote(o.note ?? (o.via ? `Via ${o.via}` : null));
+      showRef.current(o);
+    },
     crumbs: () => R.current.crumb.slice(),
     routeTo, routeTrip, addStop, removeStop, previewTrack,
     previewLine: (t, l) => previewLine(t, l),

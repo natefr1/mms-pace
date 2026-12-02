@@ -2,7 +2,33 @@
 // if nothing nearby matches. Photon (komoot) + Nominatim fallback for house addresses.
 import { LngLat, dist } from './geo';
 
-export type GeoResult = { id: string; title: string; subtitle: string; at: LngLat; meters: number | null };
+export type PlaceKind = 'business' | 'address' | 'street' | 'area';
+export type GeoResult = {
+  id: string; title: string; subtitle: string; at: LngLat; meters: number | null;
+  kind: PlaceKind; category: string; icon: string; osm?: { type: 'node' | 'way' | 'relation'; id: number };
+};
+
+const BUSINESS_KEYS = new Set(['amenity', 'shop', 'tourism', 'leisure', 'office', 'craft', 'healthcare', 'club', 'sport']);
+const ICONS: [RegExp, string][] = [
+  [/restaurant|fast_food|food_court|bbq/, 'silverware-fork-knife'], [/cafe|coffee/, 'coffee'], [/fuel/, 'gas-station'],
+  [/bar|pub|biergarten|nightclub/, 'glass-mug-variant'], [/supermarket|convenience|grocery|deli/, 'cart'],
+  [/car_repair|car_parts|tyres|car_wash|car$|motorcycle/, 'car-wrench'], [/hotel|motel|guest_house|hostel/, 'bed'],
+  [/parking/, 'parking'], [/school|college|university|kindergarten/, 'school'], [/hospital|clinic|doctors|dentist|pharmacy/, 'hospital-box'],
+  [/bank|atm/, 'bank'], [/cinema|theatre/, 'filmstrip'], [/park|garden|nature_reserve/, 'tree'], [/fitness|gym|sports_centre/, 'dumbbell'],
+  [/raceway|motor|karting|track/, 'flag-checkered'], [/mall|department_store|clothes|shoes/, 'shopping'], [/church|place_of_worship/, 'church'],
+];
+const human = (v: string) => (v || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+export function classify(key: string, value: string, hasHouseNumber: boolean, hasName: boolean): { kind: PlaceKind; category: string; icon: string } {
+  if (BUSINESS_KEYS.has(key) && hasName) {
+    const icon = ICONS.find(([re]) => re.test(value))?.[1] ?? (key === 'shop' ? 'store' : 'map-marker-star');
+    return { kind: 'business', category: human(value), icon };
+  }
+  if (key === 'highway') return { kind: 'street', category: 'Street', icon: 'road-variant' };
+  if (key === 'place' || key === 'boundary') return { kind: 'area', category: human(value) || 'Area', icon: 'city-variant-outline' };
+  return { kind: 'address', category: hasHouseNumber ? 'Address' : human(value) || 'Place', icon: 'home-map-marker' };
+}
+
 
 const box = (c: LngLat, km: number) => {
   const dLat = km / 111.32;
@@ -23,7 +49,9 @@ async function photon(q: string, near: LngLat | undefined, km: number | null, si
     const title = p.name || street || p.city || 'Unnamed';
     const subtitle = [p.name && street ? street : null, p.city || p.county, p.state].filter(Boolean).join(', ');
     const at = f.geometry.coordinates as LngLat;
-    return { id: `p${p.osm_type}${p.osm_id}-${i}`, title, subtitle, at, meters: near ? dist(near, at) : null };
+    const c = classify(p.osm_key, p.osm_value, !!p.housenumber, !!p.name);
+    const type = p.osm_type === 'N' ? 'node' : p.osm_type === 'W' ? 'way' : 'relation';
+    return { id: `p${p.osm_type}${p.osm_id}-${i}`, title, subtitle, at, meters: near ? dist(near, at) : null, ...c, osm: { type, id: p.osm_id } };
   });
 }
 
@@ -41,7 +69,8 @@ async function nominatim(q: string, near: LngLat, km: number, signal?: AbortSign
     const title = r.name || street || r.display_name.split(',')[0];
     const subtitle = [r.name && street ? street : null, a.city || a.town || a.suburb, a.state].filter(Boolean).join(', ');
     const at: LngLat = [parseFloat(r.lon), parseFloat(r.lat)];
-    return { id: `n${r.osm_type}${r.osm_id}`, title, subtitle, at, meters: dist(near, at) };
+    const c = classify(r.class, r.type, !!a.house_number, !!r.name);
+    return { id: `n${r.osm_type}${r.osm_id}`, title, subtitle, at, meters: dist(near, at), ...c, osm: { type: r.osm_type, id: Number(r.osm_id) } };
   });
 }
 

@@ -92,12 +92,17 @@ export default function SettingsScreen() {
       <Card style={{ marginTop: 10, gap: 14 }}>
         <Toggle label="Spoken turn-by-turn" k="navVoice" />
         <Toggle label="Avoid highways (backroads)" k="avoidHighways" />
+        <Toggle label="Avoid tolls (every mode)" k="avoidTolls" />
         <View style={{ gap: 6 }}>
           <Text style={lbl}>UNITS</Text>
           <Segmented value={s.imperial ? 'imp' : 'met'} onChange={(v) => setSetting('imperial', v === 'imp')}
             options={[{ v: 'imp', label: 'Imperial' }, { v: 'met', label: 'Metric' }]} />
         </View>
         <Field label="Live traffic key (TomTom, free)" k="tomtomKey" placeholder="Paste key for live ETAs" secure />
+        <Field label="Business photos + reviews key (Google Places)" k="googleKey" placeholder="Paste Google Maps Platform key" secure />
+        <Body dim style={{ fontSize: 12, marginTop: -6 }}>
+          Optional. Free monthly allowance covers two drivers easily; Google needs a card on the account. Without it, business cards still show hours, phone and website.
+        </Body>
         <Body dim style={{ fontSize: 12, marginTop: -6 }}>
           Free at developer.tomtom.com. With a key, ETAs include live traffic and refresh every 2 minutes.
         </Body>
