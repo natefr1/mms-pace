@@ -85,6 +85,13 @@
       "fallbackToCacheTimeout": 0,
       "requestHeaders": {
         "expo-channel-name": "production"
+      },
+      "url": "https://u.expo.dev/258cce2e-dcff-4381-8605-94d0455a086f"
+    },
+    "owner": "nate_fr",
+    "extra": {
+      "eas": {
+        "projectId": "258cce2e-dcff-4381-8605-94d0455a086f"
       }
     }
   }
